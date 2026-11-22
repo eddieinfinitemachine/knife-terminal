@@ -74,6 +74,7 @@ final class AppModel: ObservableObject {
     /// After joining or leaving another Mac's zone: a fresh publisher against the new zone.
     func restartSync() {
         sync?.stop()
+        Collab.shared.dropMirrors() // they belong to the zone we are leaving
         guard Self.syncAllowed else { sync = nil; return }
         let publisher = SyncPublisher()
         sync = publisher
@@ -107,7 +108,8 @@ final class AppModel: ObservableObject {
         sync?.tabOpened(tab)
     }
 
-    func tabClosed(_ tab: TabModel) {
+    /// `byUser`: this tab was closed on purpose, not swept up by its window closing or a quit.
+    func tabClosed(_ tab: TabModel, byUser: Bool = true) {
         owner.removeValue(forKey: tab.id)
         tabById.removeValue(forKey: tab.id)
         agents.removeValue(forKey: tab.id)
@@ -115,7 +117,7 @@ final class AppModel: ObservableObject {
         pendingStop[tab.id]?.cancel(); pendingStop.removeValue(forKey: tab.id)
         saveSessionSoon()
         sync?.tabClosed(tab.id)
-        Collab.shared.tabClosed(tab)
+        Collab.shared.tabClosed(tab, byUser: byUser)
     }
 
     func processExited(tabId: Int) {
@@ -125,7 +127,7 @@ final class AppModel: ObservableObject {
 
     func windowClosing(_ wc: KnifeWindowController) {
         saveSession() // capture before the tabs die
-        for t in wc.tabs { t.terminate(); tabClosed(t) }
+        for t in wc.tabs { t.terminate(); tabClosed(t, byUser: false) }
         wc.tabs.removeAll()
         windows.removeAll { $0 === wc }
         // a mini terminal still open keeps the app (and whatever it is running) alive; the app
@@ -226,6 +228,101 @@ final class AppModel: ObservableObject {
                              title: name, restoreCmd: cmd == "claude" ? "claude -c" : "codex resume --last"))
     }
 
+    // ─── Agents: one CLI per tab, or several debating the same task (knife-debate.sh) ───
+
+    private var debateScript: String { Bundle.main.path(forResource: "knife-debate", ofType: "sh") ?? "" }
+
+    /// The tab a set of agents runs in `dir`: one agent is its own interactive CLI; two or more is a prompt loop that
+    /// sends every prompt to all of them (they debate it, then the lead applies it); none is a plain shell.
+    private func agentOptions(_ agents: [Agent], in dir: String, mode: TeamMode = .auto) -> TabOptions {
+        let name = (dir as NSString).lastPathComponent
+        if agents.isEmpty { return TabOptions(cwd: dir, title: name) }
+        if agents.count == 1, let a = agents.first {
+            return TabOptions(cwd: dir, cmd: a.command, title: "\(name) · \(a.rawValue)", restoreCmd: a.restoreCommand)
+        }
+        let list = agents.map(\.rawValue).joined(separator: ",")
+        let env = mode == .auto ? "" : "KNIFE_MODE=\(mode.rawValue) "
+        let cmd = "\(env)bash \(shellQuote(debateScript)) \(shellQuote(list))"
+        return TabOptions(cwd: dir, cmd: cmd, title: "\(name) · \(list)", restoreCmd: cmd)
+    }
+
+    func openAgents(_ agents: [Agent], in dir: String, mode: TeamMode = .auto) {
+        guard !agents.isEmpty else { return }
+        Projects.touch(dir)
+        var opts = agentOptions(agents, in: dir, mode: mode)
+        opts.lastActivity = Date() // opened to work in: it lands under active, not dormant (TabTier)
+        (frontWindow() ?? newWindow(withTab: false)).addTab(opts)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// The tab's agent menu: toggle `agent` in this tab's set. The tab itself is never replaced — the running
+    /// agent is stopped and the new one starts in the same terminal, so scrollback and history stay.
+    func toggleAgent(_ agent: Agent, in tab: TabModel) {
+        var set = tab.agents
+        if let i = set.firstIndex(of: agent) { set.remove(at: i) } else { set.append(agent) }
+        if tab.working {
+            let a = NSAlert(); a.messageText = "This tab is busy"
+            a.informativeText = "Changing the agent stops what it is doing. The conversation and everything on screen stay in this tab."
+            a.addButton(withTitle: "Change"); a.addButton(withTitle: "Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        restart(tab, with: set)
+    }
+
+    /// Debate ⇄ work together for this tab. With two or more agents the loop restarts in place in the new mode;
+    /// with fewer it is remembered for when another agent is added.
+    func setMode(_ mode: TeamMode, in tab: TabModel) {
+        guard tab.mode != mode else { return }
+        tab.mode = mode
+        if tab.agents.count > 1 { restart(tab, with: tab.agents) }
+    }
+
+    private func restart(_ tab: TabModel, with agents: [Agent]) {
+        let (cmd, restore) = agentCommand(agents, for: tab)
+        tab.switchAgents(to: agents, command: cmd, restore: restore)
+    }
+
+    /// What a set of agents runs in an existing tab: one agent resumes its earlier session if this tab had one;
+    /// several share the tab's debate history and are pointed at Claude's transcript; none is the plain shell.
+    private func agentCommand(_ agents: [Agent], for tab: TabModel) -> (cmd: String?, restore: String?) {
+        if agents.isEmpty { return (nil, nil) }
+        if agents.count == 1, let a = agents.first {
+            if a == .claude, let sid = tab.sessionId, sid.isSessionId {
+                return ("claude --resume \(sid)", "claude -c")
+            }
+            return (tab.used.contains(a) ? a.restoreCommand : a.command, a.restoreCommand)
+        }
+        // a short command typed into the shell: the environment and long paths live in a launcher file
+        let list = agents.map(\.rawValue).joined(separator: ",")
+        var body = "#!/bin/bash\nexport KNIFE_MODE=\(tab.mode.rawValue)\nexport KNIFE_DEBATE_DIR=\(shellQuote(Manifest.dir + "/debates/tab-\(tab.id)-\(tab.stamp)"))\n"
+        if let t = tab.transcriptPath { body += "export KNIFE_PRIOR=\(shellQuote(t))\n" }
+        body += "exec bash \(shellQuote(debateScript)) \(shellQuote(list))\n"
+        let dir = Manifest.dir + "/launch", file = dir + "/tab-\(tab.id)-\(tab.stamp).sh"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? body.write(toFile: file, atomically: true, encoding: .utf8)
+        let cmd = "bash \(shellQuote(file))"
+        return (cmd, cmd)
+    }
+
+    /// "Choose Agents…": tick the agents (two or more) and pick debate or work together.
+    func chooseAgentsAndOpen(in dir: String, mode: TeamMode = .auto) {
+        let box = NSStackView(); box.orientation = .vertical; box.alignment = .leading; box.spacing = 4
+        let checks = Agent.allCases.map { a -> NSButton in
+            let b = NSButton(checkboxWithTitle: a.label, target: nil, action: nil)
+            b.state = a == .claude || a == .codex ? .on : .off; box.addArrangedSubview(b); return b
+        }
+        let pop = NSPopUpButton(frame: .zero, pullsDown: false)
+        pop.addItems(withTitles: TeamMode.allCases.map { "\($0.label) — \($0.blurb)" }); pop.selectItem(at: TeamMode.allCases.firstIndex(of: mode) ?? 0)
+        box.addArrangedSubview(pop)
+        let alert = NSAlert(); alert.messageText = "Agents in \((dir as NSString).lastPathComponent)"
+        alert.informativeText = "Pick two or more agents, and how they work."; alert.accessoryView = box
+        alert.addButton(withTitle: "Next"); alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let picked = zip(Agent.allCases, checks).filter { $0.1.state == .on }.map(\.0)
+        guard picked.count > 1 else { NSSound.beep(); return }
+        openAgents(picked, in: dir, mode: TeamMode.allCases[max(0, pop.indexOfSelectedItem)])
+    }
+
     /// Turn a folder into a project: git init + private GitHub remote, then claude.
     func adoptFolder(_ dir: String) {
         // A tab whose folder is missing starts in the home directory instead, and
@@ -296,9 +393,11 @@ final class AppModel: ObservableObject {
         if let tab = tabById[id] { // this tab's own transcript, so its chat never shows a sibling tab's session
             if type == "SessionEnd" { tab.transcriptPath = nil }
             else if let p = hook["transcript_path"] as? String, !p.isEmpty { tab.transcriptPath = p }
-            // remember which conversation lives in this tab so a relaunch can --resume it; any tab,
-            // even a plain shell that ran `claude` — restoreCommand checks claude is still running
-            if let sid = hook["session_id"] as? String, sid.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil {
+            // remember which conversation lives in this tab so a relaunch can --resume it; a claude tab,
+            // or a plain shell that ran `claude` — restoreCommand checks claude is still running. Not
+            // while the tab runs another agent: the SessionEnd of the claude it just switched away from
+            // must not forget the session that switching back to Claude resumes.
+            if tab.agents.isEmpty || tab.agents == [.claude], let sid = hook["session_id"] as? String, sid.isSessionId {
                 let next: String? = type == "SessionEnd" ? nil : sid
                 if tab.sessionId != next { tab.sessionId = next; saveSessionSoon() }
             }
@@ -548,7 +647,9 @@ final class AppModel: ObservableObject {
     /// a session older than the hooks) continues the most recent one in its
     /// cwd; anything else keeps whatever it was opened with.
     static func restoreCommand(for t: TabModel, claudeRunning: Bool) -> String? {
-        guard claudeRunning else { return t.opts.restoreCmd }
+        // claude's own session only while claude is what the tab runs (or a plain shell someone started it in);
+        // another agent or a debate restores with its own command, which switching agents keeps in opts
+        guard claudeRunning, t.agents.isEmpty || t.agents == [.claude] else { return t.opts.restoreCmd }
         if let sid = t.sessionId { return "claude --resume \(sid)" }
         return t.opts.restoreCmd ?? "claude -c"
     }

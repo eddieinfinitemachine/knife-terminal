@@ -110,7 +110,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
         }
         if let cwd = activeTab?.opts.cwd { Projects.touch(cwd) } // switching to a tab = using its project
         if NSApp.isActive, window?.isKeyWindow ?? false, t.attention {
-            t.attention = false
+            t.seen()
             t.status = t.working ? .working : .idle
         }
         AppModel.shared.saveSessionSoon()
@@ -179,7 +179,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
 
     func windowDidBecomeKey(_ notification: Notification) {
         if let t = activeTab, t.attention {
-            t.attention = false
+            t.seen()
             t.status = t.working ? .working : .idle
         }
         AppModel.shared.mostRecentWindow = self

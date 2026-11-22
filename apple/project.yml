@@ -11,7 +11,7 @@ settings:
     DEVELOPMENT_TEAM: L6DVQR8JB9
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.4.33"
+    MARKETING_VERSION: "1.4.43"
     CURRENT_PROJECT_VERSION: "1.1.13"  # CFBundleVersion must increase each release — Sparkle compares it
     # CloudKit container the Mac and iOS apps sync through (read at runtime via
     # the KnifeCloudContainer Info.plist key). Override with your own team's
@@ -31,10 +31,9 @@ settings:
 packages:
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
-    # below 1.99: it makes `selection` internal and drops getTerminal() and the
-    # dataReceived override KnifeTermView is built on
-    minVersion: 1.2.0
-    maxVersion: 1.99.0
+    # 1.20.x (upstream's pin); also keeps it below 1.99, which makes `selection` internal and
+    # drops getTerminal() and the dataReceived override KnifeTermView is built on
+    minorVersion: 1.20.0
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     from: 2.6.0
@@ -146,6 +145,9 @@ targets:
         UIBackgroundModes: [remote-notification]
         ITSAppUsesNonExemptEncryption: false
         CKSharingSupported: true
+        NSCameraUsageDescription: Take a photo to send into a session.
+        NSMicrophoneUsageDescription: Hold the message box to dictate instead of typing.
+        NSSpeechRecognitionUsageDescription: Your speech is turned into text in the message box.
     settings:
       base:
         PRODUCT_NAME: Knife
