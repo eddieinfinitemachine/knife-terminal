@@ -281,3 +281,26 @@ work (its own commit) + tag `v1.4.33-eddie`. The main checkout and `knife-2` wer
 `apple/Resources/icon.icns`, which stays skip-worktree). Merging into the main checkout would delete that file there:
 copy it aside first. Local builds still point Sparkle at CW&T's appcast (`KNIFE_FEED_URL` default); only the fork's CI
 build uses appcast-eddie.xml.
+
+## Merge CW&T v1.4.43 into knife-2 (2026-11-22)
+
+Branch `knife-2-1.4.43` (worktree `~/Code/.worktrees/knife-terminal-1.4.43`), merge `b21df59`. The main checkout and
+`knife-2` were not touched; nothing installed or pushed.
+
+- [x] 10 conflicted files resolved, both sides kept: release features (agent picker, Debate / Work together, Sign-in & Plans, other Macs' sessions as tabs, phone `/model` · `/effort`, iPhone Duo split view) + version 1.4.43 / build 1.1.13 + SwiftTerm pinned to 1.20.x (upstream's `minorVersion`, still below 1.99); sidebar groups, Instance routing, deferred restore, every perf fix
+- [x] Phone input and `/model` · `/effort` from the phone still wait for a dormant tab's agent (`whenAgentUp`); "seen" clears status as well as attention (`TabModel.seen()` + the fork's status reset)
+- [x] `restartSync()` drops other Macs' mirrored tabs, then keeps its `syncAllowed` gate (Knife 2 never syncs)
+- [x] Claude's session id is kept and restored only while the tab runs Claude (or a plain shell started it): `restoreCommand` and the hook gate on `tab.agents`, so the SessionEnd of a claude switched away from doesn't forget the session switching back resumes, and a Codex / Gemini / agy / debate tab restores with its own command
+- [x] Agent switch on a dormant tab clears its pending agent (`switchAgents` → `deferredCmd = nil`), so the old agent isn't typed into the new one 0.6 s later
+- [x] Agent menus in the fork's sidebar: "+ new agent ▾" under "+ new tab", "Open Agent Here" on tab rows and project rows; the tab's cwd is read in its own menu view (not per render), chrome font kept
+- [x] Knife 2: `knife-debate.sh` reports to `$KNIFE_SOCK` (was hard-coded to ~/.knife-terminal.sock); Sign-in & Plans asks `claude auth status` with the tab environment (CLAUDE_CONFIG_DIR = ~/.claude-worker) and keeps its API keys under its own Keychain service (`knife-terminal.api-key.2`)
+- [x] New agent and sign-in tabs open with `lastActivity` = now, so they land under active, not dormant
+- [x] iPhone: the fork's title + folder, mirror wrap / text-size menu and theme colours folded into the new Duo toolbar; snippets rebuild when the tab list changes (lastSync now moves at most every 30 s); the composer uses JetBrains Mono (Space Mono isn't bundled here)
+- [x] Built, not installed: `make mac` → Knife Terminal (com.zelig.knifeterminal, 1.4.43 / 1.1.13, iCloud entitlement) and `make mac-2` → Knife 2 (com.zelig.knifeterminal.2, KnifeInstance 2, ~/.claude-worker, no iCloud entitlement), both team 5VY7X6W92A with -O; iOS target compiles (unsigned); KnifeKit `swift test` 19/19; `apple/knife-job-check.sh` ok
+- [ ] Hands-on QA after relaunch: agent picker switches in place (scrollback kept, Claude resumes its session on the way back); a debate tab runs and its "working / done" reaches the right app in Knife 2; Sign-in & Plans in Knife 2 shows account 2; a dormant tab's picker switch doesn't also start the old agent; other Macs' sessions appear as tabs in Knife 1 only
+
+**Review**: Process scan (`agentsByShell`) still names only claude and codex. It doesn't need more: only claude/codex
+tabs are restored dormant (`TabTier.defersRestore`), so `whenAgentUp` never waits on gemini, agy or a debate loop, and
+the board / prompt rail stay claude-and-codex only, as before. Debate launchers and histories (~/.knife/launch,
+~/.knife/debates) are shared by both apps and named by tab id + second, so a clash needs both to open the same tab id in
+the same second. Not verified without running the app: everything on the QA line.
