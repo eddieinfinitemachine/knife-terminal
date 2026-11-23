@@ -305,3 +305,20 @@ tabs are restored dormant (`TabTier.defersRestore`), so `whenAgentUp` never wait
 the board / prompt rail stay claude-and-codex only, as before. Debate launchers and histories (~/.knife/launch,
 ~/.knife/debates) are shared by both apps and named by tab id + second, so a clash needs both to open the same tab id in
 the same second. Not verified without running the app: everything on the QA line.
+
+## agy (Antigravity CLI) tab status (2026-11-23)
+
+Branch `knife-2-agy-status` off `knife-2`. Not merged, not pushed, not installed.
+
+- [x] Probed agy 1.5.15's hooks with a workspace-local `.agents/hooks.json` (one print turn, one interactive turn): hooks.json is a map of *named* hooks; tool events take `matcher` groups, the rest flat handler lists; the loader knows SessionStart, PreInvocation, PostInvocation, PreToolUse, PostToolUse, Stop and ignores UserPromptSubmit (`agy plugin validate`). Payloads are camelCase (`hookEventName`, `toolCall.name`, `terminationReason`), no final assistant text. Hooks run as children of the agy process itself and inherit the tab's `KNIFE_TAB` / `KNIFE_SOCK`; empty stdout is accepted
+- [x] `AgentHook` (KnifeKit): `normalized` maps agy payloads onto Claude's shape at the socket boundary (PreInvocation → UserPromptSubmit, PreToolUse/PostToolUse + `tool_name`, Stop, Stop on ERROR → StopFailure; others dropped; no transcript path or session id); `agyMerged` / `agyInstalled` for `~/.gemini/config/hooks.json` (named hook `knife-terminal`, refuses files it can't read). 8 tests on captured payloads
+- [x] `HooksInstaller`: agy hooks counted, installed and silently upgraded only when `~/.gemini/config` exists; alert wording mentions Antigravity then
+- [x] Process scan names `agy`; `agy …` restore commands defer like claude/codex; the session board leaves agy tabs out (it would show a Claude/Codex transcript from the same folder)
+- [x] `make mac` built; KnifeKit `swift test` 27/27; the generated hooks.json passes `agy plugin validate` with no warnings; the real hook command delivered `<tab> <payload>` to a scratch socket
+- [ ] Hands-on in the app: an agy tab animates while working, glows ready at turn end, groups active; a dormant agy tab restores with `agy -c` when opened; Knife 2's agy tabs report to Knife 2
+
+**Review**: agy has no hook for "waiting on a permission prompt" or for exiting, so an agy tab never shows needs-input
+(only working → ready) and stays at its last status after `/exit`. agy reads hooks.json at startup: sessions already
+running when Knife adds the hooks report nothing until restarted. The alert/push says "ready for input" (agy's Stop
+carries no reply text). The footer model button and chat pane still fall back to the newest Claude/Codex transcript in
+an agy tab's folder, as before this change.

@@ -337,7 +337,7 @@ final class AppModel: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    // ─── Attention: Claude Code hooks ping the socket with the tab id ───
+    // ─── Attention: Claude Code / Codex / agy hooks ping the socket with the tab id ───
 
     static let workingEvents: Set<String> = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "TaskCompleted"]
     private var agents: [Int: Int] = [:]     // tab id → live subagent count
@@ -387,8 +387,9 @@ final class AppModel: ObservableObject {
         let rest = sp < trimmed.endIndex ? String(trimmed[trimmed.index(after: sp)...]) : ""
         if let data = rest.data(using: .utf8),
            let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            hook = j
-            type = (j["notification_type"] as? String) ?? (j["hook_event_name"] as? String) ?? type
+            guard let h = AgentHook.normalized(j) else { return nil } // agy's payloads in Claude's shape; nil: an event we don't use
+            hook = h
+            type = (h["notification_type"] as? String) ?? (h["hook_event_name"] as? String) ?? type
         }
         if let tab = tabById[id] { // this tab's own transcript, so its chat never shows a sibling tab's session
             if type == "SessionEnd" { tab.transcriptPath = nil }

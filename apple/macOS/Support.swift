@@ -1,5 +1,6 @@
 import AppKit
 import CoreServices
+import KnifeKit
 
 // ─── Unix socket server: Claude Code hooks + "open <dir>" pings ───
 
@@ -119,7 +120,8 @@ final class UnixSocketServer {
     }
 }
 
-// ─── Claude Code alert hooks: install into the account's settings.json (~/.claude, or Knife 2's config dir) ───
+// ─── Agent alert hooks: Claude Code's settings.json (~/.claude, or Knife 2's config dir), Codex's hooks.json,
+//     and agy's shared ~/.gemini/config/hooks.json when agy is set up ───
 
 enum HooksInstaller {
     /// KNIFE_SOCK (set by the app that opened the tab) picks which Knife hears the hook, so one account's
@@ -132,9 +134,21 @@ enum HooksInstaller {
     static let codexEvents = ["Stop", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "SessionEnd"]
     static var settingsPath: String { Instance.claudeDir + "/settings.json" }
     static var codexPath: String { (NSHomeDirectory() as NSString).appendingPathComponent(".codex/hooks.json") }
+    /// Antigravity CLI (agy): one hooks.json for the CLI and its backend, in agy's own schema (AgentHook).
+    static var agyDir: String { (NSHomeDirectory() as NSString).appendingPathComponent(".gemini/config") }
+    static var agyPath: String { agyDir + "/hooks.json" }
+    /// agy is set up on this Mac. Without it there's nothing to hook, and the rest still counts as installed.
+    static var agyPresent: Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: agyDir, isDirectory: &isDir) && isDir.boolValue
+    }
 
     static func installed() -> Bool {
-        installed(at: settingsPath, events: events) && installed(at: codexPath, events: codexEvents)
+        installed(at: settingsPath, events: events) && installed(at: codexPath, events: codexEvents) && agyInstalled()
+    }
+
+    private static func agyInstalled() -> Bool {
+        !agyPresent || AgentHook.agyInstalled(FileManager.default.contents(atPath: agyPath))
     }
 
     private static func installed(at settingsPath: String, events: [String]) -> Bool {
@@ -154,8 +168,9 @@ enum HooksInstaller {
     static func upgrade() {
         guard let s = try? String(contentsOfFile: settingsPath, encoding: .utf8), s.contains("knife-terminal.sock") else { return }
         if !installed(at: settingsPath, events: events) || hasLegacy(at: settingsPath) {
-            _ = write(to: settingsPath, events: events, quiet: true) // at launch: a file we can't parse is skipped silently
+            _ = write(to: settingsPath, quiet: true) { merged($0, events: events, hookCmd: hookCmd) } // at launch: a file we can't parse is skipped silently
         }
+        if !agyInstalled() { _ = write(to: agyPath, quiet: true) { AgentHook.agyMerged($0, command: hookCmd) } }
     }
 
     private static func hasLegacy(at path: String) -> Bool {
@@ -187,13 +202,17 @@ enum HooksInstaller {
     @MainActor
     static func install() -> Bool {
         if installed() { return true }
+        let agy = agyPresent
         let alert = NSAlert()
-        alert.messageText = "Add Claude Code + Codex hooks for attention alerts?"
-        alert.informativeText = "Adds hooks (\(events.joined(separator: ", "))) to \(settingsPath) and \(codexPath). Each hook pings the Knife that opened the tab (via its socket, ~/.knife-terminal.sock for the main app) so the tab shows a thinking animation while the agent works and glows with a chime when it's waiting for you. Nothing else in the files is changed."
+        alert.messageText = agy ? "Add Claude Code, Codex + Antigravity hooks for attention alerts?" : "Add Claude Code + Codex hooks for attention alerts?"
+        let agyPart = agy ? ", and a \"\(AgentHook.agyHookName)\" hook (\(AgentHook.agyEvents.joined(separator: ", "))) to \(agyPath) for the Antigravity CLI" : ""
+        alert.informativeText = "Adds hooks (\(events.joined(separator: ", "))) to \(settingsPath) and \(codexPath)\(agyPart). Each hook pings the Knife that opened the tab (via its socket, ~/.knife-terminal.sock for the main app) so the tab shows a thinking animation while the agent works and glows with a chime when it's waiting for you. Nothing else in the files is changed."
         alert.addButton(withTitle: "Install")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
-        return write(to: settingsPath, events: events) && write(to: codexPath, events: codexEvents)
+        return write(to: settingsPath) { merged($0, events: events, hookCmd: hookCmd) }
+            && write(to: codexPath) { merged($0, events: codexEvents, hookCmd: hookCmd) }
+            && (!agy || write(to: agyPath) { AgentHook.agyMerged($0, command: hookCmd) })
     }
 
     /// The settings file's contents with our hooks added, or nil when the file holds
@@ -221,9 +240,10 @@ enum HooksInstaller {
         return cfg
     }
 
+    /// `merge` turns the file's current contents into what to write, or nil to leave it alone.
     @MainActor
-    private static func write(to settingsPath: String, events: [String], quiet: Bool = false) -> Bool {
-        guard let cfg = merged(FileManager.default.contents(atPath: settingsPath), events: events, hookCmd: hookCmd) else {
+    private static func write(to settingsPath: String, quiet: Bool = false, merge: (Data?) -> [String: Any]?) -> Bool {
+        guard let cfg = merge(FileManager.default.contents(atPath: settingsPath)) else {
             if !quiet {
                 let err = NSAlert(); err.messageText = "Hooks not installed"
                 err.informativeText = "\(settingsPath) is not valid JSON (or its hooks are not in the usual shape), so Knife left it alone. Fix the file and try again."

@@ -114,7 +114,8 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     ///
     /// Identification is by executable path, not process name: Claude Code renames
     /// itself to its version, so the kernel reports "2.1.270" and only the path
-    /// (~/.local/share/claude/versions/2.1.270) still says what it is.
+    /// (~/.local/share/claude/versions/2.1.270) still says what it is. agy keeps its name
+    /// (~/.local/bin/agy, checked against 1.5.15).
     nonisolated static func agentsByShell(_ shells: Set<pid_t>) -> [pid_t: String] {
         var out: [pid_t: String] = [:]
         guard !shells.isEmpty else { return out }
@@ -135,6 +136,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
             let name = (path as NSString).lastPathComponent
             if name == "claude" || path.contains("/claude/") { out[parent] = "claude" }
             else if name == "codex" || path.contains("/codex/") { out[parent] = "codex" }
+            else if name == "agy" { out[parent] = "agy" }
         }
         return out
     }

@@ -60,7 +60,7 @@ enum TabTier: String, CaseIterable {
     /// it would run is an agent session. Resuming every tab at launch kept a claude (and its MCP
     /// servers) alive per tab, used or not. Anything else (a dev server, `man ls`) runs as before.
     static func defersRestore(cmd: String?, lastActivity: Date?, now: Date = Date()) -> Bool {
-        guard let first = cmd?.split(separator: " ").first, first == "claude" || first == "codex" else { return false }
+        guard let first = cmd?.split(separator: " ").first, ["claude", "codex", "agy"].contains(first) else { return false }
         return of(urgency: .none, ready: false, lastActivity: lastActivity, now: now) == .dormant
     }
 

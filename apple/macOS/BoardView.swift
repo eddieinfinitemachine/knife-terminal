@@ -3,7 +3,7 @@ import AppKit
 import KnifeKit
 
 // ─── Session board: every live agent session on one screen ───
-// One card per tab that has claude/codex running: status, the last exchange
+// One card per tab that has claude/codex running (not agy: its transcript isn't read): status, the last exchange
 // from its transcript, and a reply field that types into that tab. Made for
 // clearing a queue of "needs input" without visiting each tab.
 
@@ -76,7 +76,7 @@ struct BoardView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let byShell = TabModel.agentsByShell(Set(snap.map(\.pid).filter { $0 > 0 }))
             let fresh = snap.compactMap { t -> BoardCardData? in
-                guard t.pid > 0, let agent = byShell[t.pid] else { return nil }
+                guard t.pid > 0, let agent = byShell[t.pid], agent != "agy" else { return nil }
                 let cwd = TabModel.cwdOf(pid: t.pid) ?? t.fallback
                 var src = t.source; src.cwd = cwd
                 let all = TranscriptReader.chat(src)?.msgs ?? []
