@@ -334,15 +334,15 @@ after that is committed. No new chrome: menus and existing rows only (look chang
 - [x] Back / forward through the tabs you've visited: ⌘[ / ⌘] (View menu), per window, browser-style; skips closed tabs
 - [x] Fold all / unfold all sidebar groups: View menu + right-click a tier or repo header
 - [x] Right-click a tab row → Rename… (same as double-click)
-- [ ] Phone: chat page going blank, repo name above each chat title; Mac: alert when the phone opens a missing folder with no remote
-- [ ] `make mac`, iOS compile, logic tests, review both branches
+- [x] Phone (`knife-2-qw-phone`, 3 commits): chat page going blank (plain VStack; the Mac already caps at 50 messages, `TranscriptReader.chatData`), repo name above each chat title; Mac: alert "<name>: folder not found on this Mac" when the phone opens a missing folder with no remote
+- [x] `make mac`, iOS compile, logic tests, review both branches; trial merge of both branches + the other session's uncommitted agy diff in a scratch worktree: no conflicts, `make mac` BUILD SUCCEEDED
 - [ ] Merge into knife-2 + `make install-mac` / `install-mac-2` once Eddie says go; he relaunches
 
 **Review (Mac items, `knife-2-qw-mac`).** `make mac` BUILD SUCCEEDED after each feature. Pure logic tested by swiftc
 scripts compiling the real files (kept out of the repo): `InputEdit.selectAll` 20/20, `TabHistory` 28/28,
 `TabGroups.foldingAll` 10/10. KnifeKit untouched. ⌘A counts as "a Claude tab" when the pty's foreground process group
 isn't the shell (checked with `tcgetpgrp`, so Codex and other raw-mode programs get it too); at the shell's prompt it
-is Select All. Wrapped input highlights only the cursor's row (the overlay is one row). Back/Forward reach a folded
+is Select All. Wrapped input highlights only the cursor's row (the overlay is one row). Changed on review (eae7453): ⌘A takes over only when all of the typed input is on the cursor's row, else Select All, so Backspace can't leave half a prompt behind. Back/Forward reach a folded
 group's tab through the existing `revealing` on active-id change (read, not seen; needs the sidebar open, like ⌘1–9).
 Fold All has no shortcut. Not checked by hand, since nothing was launched: ⌘A in a live Claude box then ⌘C / Backspace
 / typing, ⌘A at a zsh prompt and in vim, ⌘[ / ⌘] greying out and landing in folded groups, both header right-click
