@@ -190,6 +190,7 @@ struct SidebarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: 38) // room for traffic lights
+            if theme.user.dotKey { ZachDotKey() }
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
@@ -208,7 +209,8 @@ struct SidebarView: View {
                             if tierHeaders {
                                 if theme.user.numberedLabels {
                                     zachTierHeader(tier, folded: tierShut,
-                                                   number: (controller.tabTiers.firstIndex { $0.tier == tier.tier } ?? 0) + 1)
+                                                   number: (controller.tabTiers.firstIndex { $0.tier == tier.tier } ?? 0) + 1,
+                                                   tabs: tier.repos.flatMap(\.ids).compactMap { byId[$0] })
                                 } else {
                                     tabTierHeader(tier, folded: tierShut)
                                 }
@@ -219,13 +221,13 @@ struct SidebarView: View {
                                     if theme.user.sectionRules || theme.user.rightTitles {
                                         zachGroupHeader(section, folded: shut, indent: indent,
                                                         underTier: tierHeaders && section.id == tier.repos.first?.id,
-                                                        emoji: section.ids.first.flatMap { byId[$0]?.emoji })
+                                                        tabs: section.ids.compactMap { byId[$0] })
                                     } else {
                                         tabGroupHeader(section, folded: shut, indent: indent)
                                     }
                                     if !shut {
                                         ForEach(section.ids.compactMap { byId[$0] }) { tab in
-                                            tabRow(tab, groupName: section.group.name, indent: indent)
+                                            tabRow(tab, groupName: section.group.name, indent: indent, dormant: tier.tier == .dormant)
                                         }
                                     }
                                 }
@@ -440,11 +442,20 @@ struct SidebarView: View {
         return list.filter { $0.name.lowercased().contains(q) || $0.path.lowercased().contains(q) }
     }
 
-    private func tabRow(_ tab: TabModel, groupName: String, indent: CGFloat) -> some View {
-        TabRow(tab: tab, active: tab.id == controller.activeId, groupName: groupName, indent: indent,
-               activate: { controller.activate(tab.id) },
-               close: { controller.closeTab(tab.id) },
-               rename: { startTabRename(tab) })
+    private func tabRow(_ tab: TabModel, groupName: String, indent: CGFloat, dormant: Bool) -> some View {
+        Group {
+            if theme.user.rightTitles {
+                ZachTabRow(tab: tab, active: tab.id == controller.activeId, groupName: groupName, dormant: dormant,
+                           activate: { controller.activate(tab.id) },
+                           close: { controller.closeTab(tab.id) },
+                           rename: { startTabRename(tab) })
+            } else {
+                TabRow(tab: tab, active: tab.id == controller.activeId, groupName: groupName, indent: indent,
+                       activate: { controller.activate(tab.id) },
+                       close: { controller.closeTab(tab.id) },
+                       rename: { startTabRename(tab) })
+            }
+        }
             .opacity(drag == .tab(tab.id) ? 0.4 : 1.0)
             .onDrag {
                 let id = tab.id
@@ -492,12 +503,23 @@ struct SidebarView: View {
     }
 
     /// The zach style's tier header, "01 · ACTIVE 7"; folded, "01 ▸ ACTIVE 7".
-    private func zachTierHeader(_ tier: TabTierSection, folded: Bool, number: Int) -> some View {
+    private func zachTierHeader(_ tier: TabTierSection, folded: Bool, number: Int, tabs: [TabModel]) -> some View {
         ZachLabel(number: number, folded: folded ? true : nil, title: tier.tier.rawValue, count: "\(tier.count)") {
-            if folded { foldedStatus(tier.urgency) }
+            zachFoldedDot(folded: folded, urgency: tier.urgency, tabs: tabs, dormant: tier.tier == .dormant)
         }
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(tier.tier.foldKey, in: foldedTabGroupsRaw) }
         .contextMenu { foldAllMenu }
+    }
+
+    /// A folded zach header's status: with zachDots its loudest tab's dot in the rows' dot column
+    /// (laid out folded or not, so folding moves nothing); otherwise the house dot and word.
+    @ViewBuilder
+    private func zachFoldedDot(folded: Bool, urgency: TabUrgency, tabs: [TabModel], dormant: Bool) -> some View {
+        if theme.user.zachDots {
+            ZachDotColumn { if folded { ZachHeaderDot(tabs: tabs, dormant: dormant) } }
+        } else if folded {
+            foldedStatus(urgency)
+        }
     }
 
     /// A tier or repo header's right-click; the same two items are in the View menu.
@@ -558,13 +580,13 @@ struct SidebarView: View {
 
     /// The zach style's repo header: a hairline over it (sectionRules), the repo's emoji before its
     /// name (rightTitles), 11.5 pt. `underTier`: straight under a tier header, so it sits closer.
-    private func zachGroupHeader(_ section: TabSection, folded: Bool, indent: CGFloat, underTier: Bool, emoji: String?) -> some View {
+    private func zachGroupHeader(_ section: TabSection, folded: Bool, indent: CGFloat, underTier: Bool, tabs: [TabModel]) -> some View {
         let user = theme.user
         let hovered = hoverTabGroup == section.id
         return VStack(alignment: .leading, spacing: 0) {
             if user.sectionRules { Rectangle().fill(ZachInk.rule).frame(height: 1).padding(.bottom, 4) }
             HStack(spacing: user.rightTitles ? 6 : 4) {
-                if user.rightTitles, user.emoticons, let emoji {
+                if user.rightTitles, user.emoticons, let emoji = tabs.first?.emoji {
                     Text(emoji).font(.system(size: 11)).frame(width: 16)
                 }
                 Text(section.group.name)
@@ -572,7 +594,7 @@ struct SidebarView: View {
                     .lineLimit(1).truncationMode(.tail)
                 Text(folded ? "▸ \(section.ids.count)" : "\(section.ids.count)").foregroundStyle(theme.faint)
                 Spacer(minLength: 0)
-                if folded { foldedStatus(section.urgency) }
+                if !user.rightTitles { zachFoldedDot(folded: folded, urgency: section.urgency, tabs: tabs, dormant: section.tier == .dormant) }
                 Button { newSession(in: section, agent: NSEvent.modifierFlags.contains(.option) ? .agy : .claude) } label: {
                     Text("+").font(ui(12)).frame(height: 11)
                 }
@@ -584,6 +606,8 @@ struct SidebarView: View {
                     }
                     .opacity(hovered ? 1 : 0)
                     .allowsHitTesting(hovered)
+                // last, in the rows' dot column
+                if user.rightTitles { zachFoldedDot(folded: folded, urgency: section.urgency, tabs: tabs, dormant: section.tier == .dormant) }
             }
             .font(ui(user.sectionRules || user.chromeSizes ? 11.5 : 10))
         }
