@@ -377,7 +377,9 @@ house (palette, terminal font, emoji, bold, greys). Every new piece sits behind 
 - [x] Dot key at the top of the sidebar (wraps at narrow widths)
 - [x] Chat header: REPO · BRANCH (linked worktree only) over the chat title in 20 pt, 48 pt tall, above terminal / chat; branch read from `.git` + HEAD off the main thread (`WorktreeBranch`)
 - [x] `make mac` BUILD SUCCEEDED; `swift test` (KnifeKit) passes; scripts on the real files: TabDot 30/30, WorktreeBranch 12/12
-- [ ] Eddie's eyes: switch to `style: zach` and compare against the mock, in dark and light
+- [x] Background work (`knife-2-bgwork`, merged into the style branch ceef9fc): `background.agents` from the hooks (Stop while sub-agents run → count; cleared on UserPromptSubmit, stop finish, SessionEnd, close); `background.commands` from a 5 s off-main scan of Claude's Bash wrappers (`shell-snapshots/snapshot-`, label from `eval '…'`), only after the turn's Stop (a keypress answering a permission prompt leaves the tab idle mid-turn; an Esc interrupt's leftovers show from the next Stop). ~1 ms/pass over 1,166 processes; live check found `pnpm dev` in a Knife 2 tab and a test `sleep 300`. Tests 38/38
+- [x] Merged into knife-2 (3e44333); `make install-mac` + `install-mac-2` BUILD SUCCEEDED, signatures verify; previous apps zipped as "(quick wins build).zip". Not relaunched; house stays the default
+- [ ] Eddie's eyes: relaunch, click the footer's `style:` until it reads zach, compare against the mock ("Your pick"), in dark and light; a background dot after a turn that left `npm run dev` running
 
 **Review.** Gating checked by reading the whole `cb4e3d0..HEAD` diff of ContentView / PromptsView and listing every
 style read it adds: each new view is behind `numberedLabels`, `sectionRules`, `rightTitles`, `inkActive`, `zachDots`,
