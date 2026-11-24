@@ -359,3 +359,31 @@ group's tab through the existing `revealing` on active-id change (read, not seen
 Fold All has no shortcut. Not checked by hand, since nothing was launched: ⌘A in a live Claude box then ⌘C / Backspace
 / typing, ⌘A at a zsh prompt and in vim, ⌘[ / ⌘] greying out and landing in folded groups, both header right-click
 menus (and the "+" keeping its own once the other branch lands), Rename… from the menu opening the alert.
+
+## Style: zach (2026-11-24)
+
+On `knife-2-style` (worktree `~/Code/.worktrees/knife-style`). Target: the approved mock "Your pick" (root classes
+`zt ink nl ru rt dk nd ch`, Zach's palette off). A fifth stop on the footer's `style:` button, after ghostty; based on
+house (palette, terminal font, emoji, bold, greys). Every new piece sits behind a per-profile flag that defaults off.
+
+- [x] `UserStyle.zach` + flags `chromeSizes inkActive numberedLabels sectionRules rightTitles dotKey zachDots chatHeader`; appended to `UserStyle.all`
+- [x] Chrome font: Helvetica Now Display (`-Regular` / `-Md`) through `chromeFont`, which `ui()` now honours too
+- [x] Numbered section labels "01 · ACTIVE 7": tiers, prompts, the repo's prompts, clipboard, a new "projects" label; numbered in drawn order (PromptSections reports where it stopped via `NextSectionNumber`)
+- [x] Rules and heading levels: ink rule over each label, hairline over each repo group, ★ as a 13 pt heading with a 2 pt rule; the house divider above search is dropped in this style
+- [x] Right-aligned rows: × on the left (active / hover), dormant age, title right, dot in a 16 pt column; no status words; emoji on the repo header
+- [x] Ink active row: solid #E3E3E4 bar / #1B1D22 text in dark, #111111 / white in light, full width
+- [x] `TabDot` (Foundation only): idle, working (pulse), needs input (8 pt), background agents (blue, beats working), background shell (yellow, commands in the tooltip), dormant (ring), plain shell (none); folded headers show the loudest
+- [x] Dot key at the top of the sidebar (wraps at narrow widths)
+- [x] Chat header: REPO · BRANCH (linked worktree only) over the chat title in 20 pt, 48 pt tall, above terminal / chat; branch read from `.git` + HEAD off the main thread (`WorktreeBranch`)
+- [x] `make mac` BUILD SUCCEEDED; `swift test` (KnifeKit) passes; scripts on the real files: TabDot 30/30, WorktreeBranch 12/12
+- [ ] Eddie's eyes: switch to `style: zach` and compare against the mock, in dark and light
+
+**Review.** Gating checked by reading the whole `cb4e3d0..HEAD` diff of ContentView / PromptsView and listing every
+style read it adds: each new view is behind `numberedLabels`, `sectionRules`, `rightTitles`, `inkActive`, `zachDots`,
+`dotKey`, `chatHeader` or `chromeSizes` (all false outside zach), and `PromptSections.firstNumber` is nil unless
+`numberedLabels`. `ui()` reads `chromeFont`: nil for house / plain (same Text faces as before) and the same
+HelveticaNowText faces for ghostty, so neither changes. Structural-only changes for the other styles: the pane sits in a
+`VStack(spacing: 0)` with one child, `TabRow` in a `Group`, PromptSections observes the theme. Background dots stay
+empty until the other branch fills `TabModel.background`. Zach's type sizes cover the sidebar only (footer stays at
+house sizes). Not run: nothing was launched, so the look, the wrap of the dot key, truncation of long right-aligned
+titles, hover/× behaviour and the header's height against the terminal grid are unverified by eye.
