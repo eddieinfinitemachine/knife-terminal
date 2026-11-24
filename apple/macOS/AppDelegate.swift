@@ -151,6 +151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.addItem(withTitle: "Back", action: #selector(historyBack), keyEquivalent: "[").target = self
         view.addItem(withTitle: "Forward", action: #selector(historyForward), keyEquivalent: "]").target = self
         view.addItem(.separator())
+        // the sidebar's repo groups; no shortcut: the natural ones (⌥⌘←/→) are pane keys in other terminals
+        view.addItem(withTitle: "Fold All Groups", action: #selector(foldAllGroups), keyEquivalent: "").target = self
+        view.addItem(withTitle: "Unfold All Groups", action: #selector(unfoldAllGroups), keyEquivalent: "").target = self
+        view.addItem(.separator())
         view.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
         main.addItem(withTitle: "View", action: nil, keyEquivalent: "").submenu = view
 
@@ -240,6 +244,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func prevTab() { front?.cycle(-1) }
     @objc private func historyBack() { front?.stepHistory(-1) }
     @objc private func historyForward() { front?.stepHistory(1) }
+    @objc private func foldAllGroups() { front?.foldAllTabGroups() }
+    @objc private func unfoldAllGroups() { front?.unfoldAllTabGroups() }
     @objc private func setDefault() { DefaultTerminal.register() }
     @objc private func installHooks() { _ = HooksInstaller.install() }
 

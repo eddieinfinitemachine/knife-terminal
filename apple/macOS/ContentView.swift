@@ -177,7 +177,7 @@ struct SidebarView: View {
     @State private var renamingTab: TabModel?
     @State private var tabNameText = ""
     @State private var tabContextText = ""
-    @AppStorage("knife.foldedTabGroups") private var foldedTabGroupsRaw = ""   // TabSection ids and TabTier fold keys, one per line
+    @AppStorage(TabGroups.foldsKey) private var foldedTabGroupsRaw = ""   // TabSection ids and TabTier fold keys, one per line
     @State private var hoverTabGroup: String?   // the repo header (TabSection.id) under the pointer, for its "+"
     @State private var activeRepo: RepoKey?   // the active tab's, for its prompt section
     @State private var pointerInside = false
@@ -461,6 +461,14 @@ struct SidebarView: View {
         .padding(.bottom, 2)
         .contentShape(Rectangle())
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(tier.tier.foldKey, in: foldedTabGroupsRaw) }
+        .contextMenu { foldAllMenu }
+    }
+
+    /// A tier or repo header's right-click; the same two items are in the View menu.
+    @ViewBuilder
+    private var foldAllMenu: some View {
+        Button("Fold All Groups") { controller.foldAllTabGroups() }
+        Button("Unfold All Groups") { controller.unfoldAllTabGroups() }
     }
 
     /// A folded header still says when a tab inside wants you: the needs-input dot and word,
@@ -503,6 +511,7 @@ struct SidebarView: View {
             if inside { hoverTabGroup = section.id } else if hoverTabGroup == section.id { hoverTabGroup = nil }
         }
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
+        .contextMenu { foldAllMenu } // the header row's; the "+" can carry its own
     }
 
     /// A group's "+": a fresh claude at the root of the repo (or in the folder, for a group that

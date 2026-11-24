@@ -47,6 +47,15 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
         regroup()
     }
 
+    /// View › Fold All / Unfold All Groups, and a tier or repo header's right-click. The fold set
+    /// is the sidebar's @AppStorage, which redraws on the change.
+    func foldAllTabGroups() {
+        let d = UserDefaults.standard
+        d.set(TabGroups.foldingAll(tabTiers, folded: d.string(forKey: TabGroups.foldsKey) ?? ""), forKey: TabGroups.foldsKey)
+    }
+
+    func unfoldAllTabGroups() { UserDefaults.standard.set(TabGroups.unfoldedAll, forKey: TabGroups.foldsKey) }
+
     /// The app's 15 s timer: pick up a cd the shell didn't announce, move tabs whose day is up to
     /// dormant (or typed into back to active), and re-rank groups whose recency has changed.
     func refreshTabGroups() {
