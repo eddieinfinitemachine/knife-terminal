@@ -225,7 +225,7 @@ final class KnifeTermView: LocalProcessTerminalView {
     // Editing chords (TerminalView.keyDown isn't open, so a local monitor):
     //   Shift+Enter        newline instead of submit (ESC CR, Claude Code's binding)
     //   ⌃Delete / ⌘Delete  delete the whole input line (^E ^U)
-    //   Shift+arrows, ⌘X/⌘C/⌘Z/⌘⇧Z  edit what you've typed (editKey)
+    //   Shift+arrows, ⌘A/⌘X/⌘C/⌘Z/⌘⇧Z  edit what you've typed (editKey)
     //   Delete w/selection erase the highlighted text on the input row
     //   typing / ⌘V w/selection  replace it
     private var keyMonitor: Any?

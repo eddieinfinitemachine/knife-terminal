@@ -325,7 +325,7 @@ an agy tab's folder, as before this change.
 
 ## Start an agy session as easily as a Claude one (2026-11-24)
 
-On `knife-2`, uncommitted.
+On `knife-2`, committed as 2223889 (by the Zach-port session, at Eddie's go).
 
 - [x] Shell › New Antigravity Tab, ⌃⌘T (beside ⌘T claude / ⌥⌘T plain shell): `agy` in a new tab, restores as `agy -c`
 - [x] Sidebar "+ new tab" right-click: "new agy tab" (shows ⌃⌘T); hover help mentions ⌃⌘T
@@ -334,3 +334,28 @@ On `knife-2`, uncommitted.
 - [x] `make install-mac` + `make install-mac-2`: both BUILD SUCCEEDED, signatures verify; not relaunched (this session runs inside Knife)
 - [x] Tab group header "+" (asked for with a screenshot): ⌥-click or right-click → agy; `newSession(in:agent:)`
 - [ ] Hands-on after relaunch: ⌃⌘T opens agy in a new tab (where ⌘T would start claude); the right-click items; a relaunch brings the tab back with `agy -c`
+
+## Zach batch 3: quick wins (2026-11-24)
+
+Source: zach/main PRs #23–#31 (his Electron app, used for reference only). Two worktrees off knife-2 673a983:
+`~/Code/.worktrees/knife-qw-mac` (branch `knife-2-qw-mac`) and `~/Code/.worktrees/knife-qw-phone` (`knife-2-qw-phone`).
+The main checkout has another session's uncommitted agy work in AppDelegate / ContentView / WindowController; merge
+after that is committed (done: 2223889). No new chrome: menus and existing rows only (look changes go through the styling mock).
+
+- [x] ⌘A in a Claude tab highlights only the typed input (the Shift+arrow highlight); nothing typed or a plain shell → Select All
+- [x] Back / forward through the tabs you've visited: ⌘[ / ⌘] (View menu), per window, browser-style; skips closed tabs
+- [x] Fold all / unfold all sidebar groups: View menu + right-click a tier or repo header
+- [x] Right-click a tab row → Rename… (same as double-click)
+- [x] Phone (`knife-2-qw-phone`, 3 commits): chat page going blank (plain VStack; the Mac already caps at 50 messages, `TranscriptReader.chatData`), repo name above each chat title; Mac: alert "<name>: folder not found on this Mac" when the phone opens a missing folder with no remote
+- [x] `make mac`, iOS compile, logic tests, review both branches; trial merge of both branches + the other session's uncommitted agy diff in a scratch worktree: no conflicts, `make mac` BUILD SUCCEEDED
+- [ ] Merge into knife-2 + `make install-mac` / `install-mac-2` once Eddie says go; he relaunches
+
+**Review (Mac items, `knife-2-qw-mac`).** `make mac` BUILD SUCCEEDED after each feature. Pure logic tested by swiftc
+scripts compiling the real files (kept out of the repo): `InputEdit.selectAll` 20/20, `TabHistory` 28/28,
+`TabGroups.foldingAll` 10/10. KnifeKit untouched. ⌘A counts as "a Claude tab" when the pty's foreground process group
+isn't the shell (checked with `tcgetpgrp`, so Codex and other raw-mode programs get it too); at the shell's prompt it
+is Select All. Wrapped input highlights only the cursor's row (the overlay is one row). Changed on review (eae7453): ⌘A takes over only when all of the typed input is on the cursor's row, else Select All, so Backspace can't leave half a prompt behind. Back/Forward reach a folded
+group's tab through the existing `revealing` on active-id change (read, not seen; needs the sidebar open, like ⌘1–9).
+Fold All has no shortcut. Not checked by hand, since nothing was launched: ⌘A in a live Claude box then ⌘C / Backspace
+/ typing, ⌘A at a zsh prompt and in vim, ⌘[ / ⌘] greying out and landing in folded groups, both header right-click
+menus (and the "+" keeping its own once the other branch lands), Rename… from the menu opening the alert.

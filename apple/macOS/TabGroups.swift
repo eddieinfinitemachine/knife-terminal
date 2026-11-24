@@ -199,4 +199,19 @@ enum TabGroups {
         if !set.insert(key).inserted { set.remove(key) }
         return set.sorted().joined(separator: "\n")
     }
+
+    /// The UserDefaults key the folded set is saved under.
+    static let foldsKey = "knife.foldedTabGroups"
+
+    /// Fold All Groups: every repo group under every tier folded and the tiers open, so the list
+    /// is one header per repo with its folded status. The active tab's group folds too, and stays
+    /// folded (revealing acts only on a change of tab). Keys of groups not drawn now are kept.
+    static func foldingAll(_ tiers: [TabTierSection], folded raw: String) -> String {
+        var set = folded(raw).subtracting(TabTier.allCases.map(\.foldKey))
+        set.formUnion(tiers.flatMap(\.repos).map(\.id))
+        return set.sorted().joined(separator: "\n")
+    }
+
+    /// Unfold All Groups: nothing folded, tiers and repo groups alike.
+    static let unfoldedAll = ""
 }

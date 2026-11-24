@@ -24,6 +24,8 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     var tabSections: [TabSection] { tabTiers.flatMap(\.repos) }
     /// Set while the pointer is over the tab list (see TabGroupFreeze).
     private var tabFreeze: TabGroupFreeze?
+    /// The tabs shown in this window, for Back / Forward (see TabHistory).
+    private var history = TabHistory()
 
     var activeTab: TabModel? { tabs.first { $0.id == activeId } }
 
@@ -44,6 +46,15 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
         tabFreeze = on ? TabGroupFreeze(tabTiers) : nil
         regroup()
     }
+
+    /// View › Fold All / Unfold All Groups, and a tier or repo header's right-click. The fold set
+    /// is the sidebar's @AppStorage, which redraws on the change.
+    func foldAllTabGroups() {
+        let d = UserDefaults.standard
+        d.set(TabGroups.foldingAll(tabTiers, folded: d.string(forKey: TabGroups.foldsKey) ?? ""), forKey: TabGroups.foldsKey)
+    }
+
+    func unfoldAllTabGroups() { UserDefaults.standard.set(TabGroups.unfoldedAll, forKey: TabGroups.foldsKey) }
 
     /// The app's 15 s timer: pick up a cd the shell didn't announce, move tabs whose day is up to
     /// dormant (or typed into back to active), and re-rank groups whose recency has changed.
@@ -101,6 +112,10 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     func activate(_ id: Int) {
         guard let t = tabs.first(where: { $0.id == id }) else { return }
         activeId = id
+        // Restoring a session adds its tabs without activating them; only the one it lands on is
+        // recorded, so Back starts from there. A step through history lands on its own entry,
+        // which visit() drops.
+        history.visit(id)
         if t.deferredCmd != nil {
             // a dormant tab restored without its agent: start it once the tab has stayed open a
             // beat, so stepping past it with ⌘⇧] doesn't
@@ -166,6 +181,18 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
               let to = tabs.firstIndex(where: { $0.id == targetId }) else { return }
         tabs.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
         AppModel.shared.saveSessionSoon()
+    }
+
+    /// View › Back / Forward (⌘[ / ⌘]): -1 or +1 through the tabs this window has shown,
+    /// past closed ones. A tab in a folded group opens its group, as any activation does.
+    func stepHistory(_ dir: Int) {
+        let open = Set(tabs.map(\.id))
+        if let id = history.step(dir, current: activeId, isOpen: open.contains) { activate(id) }
+    }
+
+    func canStepHistory(_ dir: Int) -> Bool {
+        let open = Set(tabs.map(\.id))
+        return history.target(dir, current: activeId, isOpen: open.contains) != nil
     }
 
     func cycle(_ dir: Int) {
