@@ -276,3 +276,46 @@ struct ZachTabRow: View {
         groupName.map { TabGroups.label(title: tab.title, context: tab.context, groupName: $0).name } ?? tab.title
     }
 }
+
+// ─── Chat header (UserStyle.chatHeader) ───
+
+/// Above the terminal or chat: the repo (· the worktree's branch) small and uppercase over the
+/// chat's title in large type. 48 pt with a hairline under it; the pane gets the rest. The repo
+/// comes from the tab's group (worked out when its cwd changes); the branch is read from the
+/// worktree's files off the main thread, again every 10 s for a checkout in place.
+struct ZachChatHeader: View {
+    @ObservedObject var tab: TabModel
+    @ObservedObject private var theme = AppModel.shared.theme
+    @State private var branch: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                if tab.repoGroup != .shell {
+                    Text(([tab.repoGroup.name] + [branch].compactMap { $0 }).joined(separator: " · ").uppercased())
+                        .font(ui(10.5)).tracking(0.84)
+                        .foregroundStyle(theme.faint)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                Text(TabGroups.label(title: tab.title, context: tab.context, groupName: tab.repoGroup.name).name)
+                    .font(ui(20)).tracking(-0.2)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            Rectangle().fill(ZachInk.rule).frame(height: 1)
+        }
+        .frame(height: 48)
+        .help(tab.displayTitle)
+        .task(id: "\(tab.id)|\(tab.repoGroup.key)") {
+            while !Task.isCancelled {
+                let cwd = tab.currentCwd ?? tab.opts.cwd
+                let now = await Task.detached { cwd.flatMap(WorktreeBranch.of) }.value
+                guard !Task.isCancelled else { return }
+                if now != branch { branch = now }
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
+    }
+}

@@ -89,19 +89,25 @@ struct ContentView: View {
                                 }
                         )
                 }
-                Group {
-                    if controller.showBoard {
-                        BoardView(controller: controller)
-                    } else if chatView, let tab = controller.activeTab {
-                        ChatPane(controller: controller, tab: tab)
-                            .id(tab.id) // fresh state per tab: echoes, opened runs, find never carry over
-                    } else {
-                        TerminalPane(controller: controller)
-                            .padding(.leading, 6) // keep TUI list bullets off the separator line
+                VStack(spacing: 0) {
+                    // the zach style's chat header; the pane below gets the rest of the height
+                    if theme.user.chatHeader, !controller.showBoard, let tab = controller.activeTab {
+                        ZachChatHeader(tab: tab).id(tab.id)
                     }
+                    Group {
+                        if controller.showBoard {
+                            BoardView(controller: controller)
+                        } else if chatView, let tab = controller.activeTab {
+                            ChatPane(controller: controller, tab: tab)
+                                .id(tab.id) // fresh state per tab: echoes, opened runs, find never carry over
+                        } else {
+                            TerminalPane(controller: controller)
+                                .padding(.leading, 6) // keep TUI list bullets off the separator line
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .trailing) { if !controller.showBoard { PromptRail(controller: controller) } } // floats: no reflow
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .trailing) { if !controller.showBoard { PromptRail(controller: controller) } } // floats: no reflow
                 if gitPanel {
                     Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
                     GitPanel(controller: controller).frame(width: 280)
