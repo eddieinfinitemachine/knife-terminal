@@ -119,3 +119,12 @@ to closed tabs that never exited (the bug found an hour later). The real figure 
 **Rule:** ask the app what it has, don't infer it from the process table: `tab status <id>` on
 the socket answers "gone" for a closed tab, and session.json lists the open ones. A mismatch
 between the two counts is itself the finding.
+
+## "Just like X" means every way X starts (2026-11-24, agy entry points)
+
+Asked to start agy "just like i can start a claude session", I added ⌘T-style, "+ new tab" and project-row entry
+points, saw the tab group header's "+" in the same grep, skipped it, and didn't say so. The next message was a
+screenshot of that "+": "how can i start a agy session from here".
+
+**Rule:** for a "like X" request, grep every place X is started, list them, and either cover each one or name the ones
+left out in the reply. A skipped entry point the user finds on their own costs another round trip.

@@ -84,6 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let shell = NSMenu(title: "Shell")
         // titled by validateMenuItem: what ⌘T does depends on the footer's claude on/off
         shell.addItem(withTitle: "New Claude Tab", action: #selector(newTab), keyEquivalent: "t").target = self
+        let agy = shell.addItem(withTitle: "New Antigravity Tab", action: #selector(newAgyTab), keyEquivalent: "t")
+        agy.keyEquivalentModifierMask = [.command, .control]; agy.target = self
         let plain = shell.addItem(withTitle: "New Plain Shell", action: #selector(newPlainTab), keyEquivalent: "t")
         plain.keyEquivalentModifierMask = [.command, .option]; plain.target = self
         shell.addItem(withTitle: "New Mini Terminal", action: #selector(newMini), keyEquivalent: "n").target = self
@@ -183,11 +185,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         AppModel.shared.adoptFolder(url.path)
     }
 
-    @objc private func newTab() { openTab(claude: KnifeWindowController.autoClaude) }
-    @objc private func newPlainTab() { openTab(claude: false) }
-    private func openTab(claude: Bool) {
-        if let wc = front { wc.newTab(claude: claude) }
-        else if claude { AppModel.shared.newWindow(withTab: false).newTab(claude: true) }
+    @objc private func newTab() { openTab(KnifeWindowController.autoClaude ? .claude : nil) }
+    @objc private func newAgyTab() { openTab(.agy) }
+    @objc private func newPlainTab() { openTab(nil) }
+    private func openTab(_ agent: Agent?) {
+        if let wc = front { wc.newTab(agent) }
+        else if let agent { AppModel.shared.newWindow(withTab: false).newTab(agent) }
         else { AppModel.shared.newWindow() }
     }
     @objc private func newMini() { AppModel.shared.newMiniTerm() }

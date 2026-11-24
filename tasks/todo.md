@@ -322,3 +322,15 @@ Branch `knife-2-agy-status` off `knife-2`. Not merged, not pushed, not installed
 running when Knife adds the hooks report nothing until restarted. The alert/push says "ready for input" (agy's Stop
 carries no reply text). The footer model button and chat pane still fall back to the newest Claude/Codex transcript in
 an agy tab's folder, as before this change.
+
+## Start an agy session as easily as a Claude one (2026-11-24)
+
+On `knife-2`, uncommitted.
+
+- [x] Shell › New Antigravity Tab, ⌃⌘T (beside ⌘T claude / ⌥⌘T plain shell): `agy` in a new tab, restores as `agy -c`
+- [x] Sidebar "+ new tab" right-click: "new agy tab" (shows ⌃⌘T); hover help mentions ⌃⌘T
+- [x] Project row right-click: "new agy chat" under "new chat"; `open(project:cmd:)` restores any bare agent command with its own resume (`agy` → `agy -c`, was a fresh `agy`)
+- [x] `KnifeWindowController.newTab(claude: Bool)` → `newTab(_ agent: Agent?)` (nil = plain shell); all 5 callers moved
+- [x] `make install-mac` + `make install-mac-2`: both BUILD SUCCEEDED, signatures verify; not relaunched (this session runs inside Knife)
+- [x] Tab group header "+" (asked for with a screenshot): ⌥-click or right-click → agy; `newSession(in:agent:)`
+- [ ] Hands-on after relaunch: ⌃⌘T opens agy in a new tab (where ⌘T would start claude); the right-click items; a relaunch brings the tab back with `agy -c`

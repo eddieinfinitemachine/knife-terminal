@@ -227,7 +227,7 @@ struct SidebarView: View {
                         }
                     }
                     // claude or a plain shell per the footer switch; shift-click for a plain shell once
-                    Button(action: { controller.newTab(claude: autoClaude && !NSEvent.modifierFlags.contains(.shift)) }) {
+                    Button(action: { controller.newTab(autoClaude && !NSEvent.modifierFlags.contains(.shift) ? .claude : nil) }) {
                         HStack(spacing: 6) {
                             Text("+").font(ui(12))
                             Text("new tab").font(ui(11))
@@ -236,13 +236,15 @@ struct SidebarView: View {
                         .padding(.horizontal, 10).padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
-                    .help(autoClaude ? "new tab running claude  ⌘T\nshift-click or ⌥⌘T for a plain shell · right-click to choose"
-                                     : "new tab, plain shell  ⌘T — claude is off in the footer\nright-click to choose")
+                    .help(autoClaude ? "new tab running claude  ⌘T · agy ⌃⌘T\nshift-click or ⌥⌘T for a plain shell · right-click to choose"
+                                     : "new tab, plain shell  ⌘T — claude is off in the footer · agy ⌃⌘T\nright-click to choose")
                     // either way, whatever the switch says; ⌘T is only shown where it applies
                     .contextMenu {
-                        Button("new claude tab") { controller.newTab(claude: true) }
+                        Button("new claude tab") { controller.newTab(.claude) }
                             .keyboardShortcut(autoClaude ? KeyboardShortcut("t", modifiers: .command) : nil)
-                        Button("new plain shell") { controller.newTab(claude: false) }
+                        Button("new agy tab") { controller.newTab(.agy) }
+                            .keyboardShortcut("t", modifiers: [.command, .control])
+                        Button("new plain shell") { controller.newTab(nil) }
                             .keyboardShortcut("t", modifiers: [.command, .option])
                     }
 
@@ -488,9 +490,15 @@ struct SidebarView: View {
             if folded { foldedStatus(section.urgency) }
             // always laid out, shown on hover: the header never changes size under the pointer
             let hovered = hoverTabGroup == section.id
-            Button { newSession(in: section) } label: { Text("+").font(ui(12)).frame(height: 11) }
+            Button { newSession(in: section, agent: NSEvent.modifierFlags.contains(.option) ? .agy : .claude) } label: {
+                Text("+").font(ui(12)).frame(height: 11)
+            }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
-                .help("new claude session in \(section.group.name)")
+                .help("new claude session in \(section.group.name)\n⌥-click or right-click for agy")
+                .contextMenu {
+                    Button("new claude session") { newSession(in: section, agent: .claude) }
+                    Button("new agy session") { newSession(in: section, agent: .agy) }
+                }
                 .opacity(hovered ? 1 : 0)
                 .allowsHitTesting(hovered)
         }
@@ -505,15 +513,15 @@ struct SidebarView: View {
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
     }
 
-    /// A group's "+": a fresh claude at the root of the repo (or in the folder, for a group that
-    /// isn't one). A repo group can span clones, so it's the root of its most recently used tab's.
-    private func newSession(in section: TabSection) {
+    /// A group's "+": a fresh claude (⌥-click or right-click: agy) at the root of the repo (or in the folder, for
+    /// a group that isn't one). A repo group can span clones, so it's the root of its most recently used tab's.
+    private func newSession(in section: TabSection, agent: Agent) {
         let recent = controller.tabs.filter { section.ids.contains($0.id) }
             .max { ($0.lastActivity ?? .distantPast) < ($1.lastActivity ?? .distantPast) }
         let dir = (recent?.currentCwd ?? recent?.opts.cwd).map { Repos.locate($0)?.root ?? $0 }
         if let dir { Projects.touch(dir) }
-        controller.addTab(TabOptions(cwd: dir, cmd: "claude", title: section.group.key == "shell" ? nil : section.group.name,
-                                     restoreCmd: "claude -c", lastActivity: Date()))
+        controller.addTab(TabOptions(cwd: dir, cmd: agent.command, title: section.group.key == "shell" ? nil : section.group.name,
+                                     restoreCmd: agent.restoreCommand, lastActivity: Date()))
     }
 
     private func projects(in section: ProjectSection) -> [Project] {
@@ -858,10 +866,10 @@ struct SidebarView: View {
         rebuild()
     }
 
-    /// A fresh `claude` restores as `claude -c`; `claude -c` and `claude --resume <id>` restore as themselves.
+    /// A fresh `claude` (or `agy`) restores as `claude -c` (`agy -c`); `claude -c` and `claude --resume <id>` restore as themselves.
     private func open(project p: Project, cmd: String = "claude") {
         Projects.touch(p.path)
-        controller.addTab(TabOptions(cwd: p.path, cmd: cmd, title: p.name, restoreCmd: cmd == "claude" ? "claude -c" : cmd,
+        controller.addTab(TabOptions(cwd: p.path, cmd: cmd, title: p.name, restoreCmd: Agent(rawValue: cmd)?.restoreCommand ?? cmd,
                                      lastActivity: Date()))
         query = ""
         searchFocused = false
@@ -992,7 +1000,7 @@ private struct ProjectRow: View {
     var expanded = false        // its recent chats are listed under it
     var toggleExpand: (() -> Void)? = nil   // nil: no disclosure
     let open: () -> Void
-    let openChat: (String) -> Void   // a tab in the project running this claude command
+    let openChat: (String) -> Void   // a tab in the project running this agent command
     let toggleStar: () -> Void
     let toggleFlag: () -> Void
     let move: (ProjectSection) -> Void
@@ -1144,6 +1152,7 @@ private struct ProjectChatsMenu: View {
             }
         }
         Button("new chat", action: newChat)
+        Button("new agy chat") { openChat(Agent.agy.command) }
     }
 
     /// To the tab that has this chat, else a new tab resuming it (`open` gets the command).

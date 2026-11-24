@@ -91,10 +91,11 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     /// `claude`. On until switched off.
     static var autoClaude: Bool { UserDefaults.standard.object(forKey: "autoClaude") as? Bool ?? true }
 
-    /// A tab asked for by hand. Claude starts where a plain shell would, and comes back on relaunch
-    /// the way a project's claude tab does: its own chat once the hooks have named it, else `claude -c`.
-    func newTab(claude: Bool) {
-        addTab(claude ? TabOptions(cmd: "claude", restoreCmd: "claude -c", lastActivity: Date()) : TabOptions())
+    /// A tab asked for by hand: `agent` (nil: a plain shell) starts where a plain shell would, and comes back
+    /// on relaunch the way a project's agent tab does — Claude its own chat once the hooks have named it,
+    /// else `claude -c`; agy `agy -c`.
+    func newTab(_ agent: Agent?) {
+        addTab(agent.map { TabOptions(cmd: $0.command, restoreCmd: $0.restoreCommand, lastActivity: Date()) } ?? TabOptions())
     }
 
     func activate(_ id: Int) {
