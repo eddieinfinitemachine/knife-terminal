@@ -295,7 +295,10 @@ struct SidebarView: View {
                             .padding(.vertical, 6)
                     }
                     if theme.user.numberedLabels {
-                        ZachLabel(number: projectsNumber, title: "projects", top: 12)
+                        // before PromptSections' first report: its count without the clipboard
+                        let first = (TabGroups.showsTierHeaders(controller.tabTiers) ? controller.tabTiers.count : 0) + 1
+                        ZachLabel(number: projectsNumber > 0 ? projectsNumber : first + 1 + (activeRepo != nil ? 1 : 0),
+                                  title: "projects", top: 12)
                     }
 
                     TextField("⌘K search projects", text: $query)
