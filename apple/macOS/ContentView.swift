@@ -184,6 +184,7 @@ struct SidebarView: View {
     @State private var hoverTabGroup: String?   // the repo header (TabSection.id) under the pointer, for its "+"
     @State private var activeRepo: RepoKey?   // the active tab's, for its prompt section
     @State private var pointerInside = false
+    @State private var projectsNumber = 0   // the zach style's "06 · PROJECTS": after PromptSections' (NextSectionNumber)
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -204,11 +205,24 @@ struct SidebarView: View {
                         let indent = tierHeaders ? Self.indent(1) : 0
                         ForEach(controller.tabTiers, id: \.tier) { tier in
                             let tierShut = tierHeaders && folded.contains(tier.tier.foldKey)
-                            if tierHeaders { tabTierHeader(tier, folded: tierShut) }
+                            if tierHeaders {
+                                if theme.user.numberedLabels {
+                                    zachTierHeader(tier, folded: tierShut,
+                                                   number: (controller.tabTiers.firstIndex { $0.tier == tier.tier } ?? 0) + 1)
+                                } else {
+                                    tabTierHeader(tier, folded: tierShut)
+                                }
+                            }
                             if !tierShut {
                                 ForEach(tier.repos, id: \.id) { section in
                                     let shut = folded.contains(section.id)
-                                    tabGroupHeader(section, folded: shut, indent: indent)
+                                    if theme.user.sectionRules || theme.user.rightTitles {
+                                        zachGroupHeader(section, folded: shut, indent: indent,
+                                                        underTier: tierHeaders && section.id == tier.repos.first?.id,
+                                                        emoji: section.ids.first.flatMap { byId[$0]?.emoji })
+                                    } else {
+                                        tabGroupHeader(section, folded: shut, indent: indent)
+                                    }
                                     if !shut {
                                         ForEach(section.ids.compactMap { byId[$0] }) { tab in
                                             tabRow(tab, groupName: section.group.name, indent: indent)
@@ -233,7 +247,7 @@ struct SidebarView: View {
                     Button(action: { controller.newTab(autoClaude && !NSEvent.modifierFlags.contains(.shift) ? .claude : nil) }) {
                         HStack(spacing: 6) {
                             Text("+").font(ui(12))
-                            Text("new tab").font(ui(11))
+                            Text("new tab").font(ui(theme.user.chromeSizes ? 12.5 : 11))
                         }
                         .foregroundStyle(theme.muted)
                         .padding(.horizontal, 10).padding(.vertical, 4)
@@ -264,14 +278,21 @@ struct SidebarView: View {
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
 
-                    PromptSections(controller: controller, repo: activeRepo)
+                    PromptSections(controller: controller, repo: activeRepo, firstNumber: theme.user.numberedLabels
+                                   ? (TabGroups.showsTierHeaders(controller.tabTiers) ? controller.tabTiers.count : 0) + 1 : nil)
+                        .onPreferenceChange(NextSectionNumber.self) { projectsNumber = $0 }
 
-                    Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
-                        .padding(.vertical, 6)
+                    if !theme.user.sectionRules { // the zach style's sections carry their own rules
+                        Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
+                            .padding(.vertical, 6)
+                    }
+                    if theme.user.numberedLabels {
+                        ZachLabel(number: projectsNumber, title: "projects", top: 12)
+                    }
 
                     TextField("⌘K search projects", text: $query)
                         .textFieldStyle(.plain)
-                        .font(ui(11))
+                        .font(ui(theme.user.chromeSizes ? 12 : 11))
                         .focused($searchFocused)
                         .padding(.horizontal, 10).padding(.bottom, 4)
                         .onSubmit {
@@ -470,6 +491,15 @@ struct SidebarView: View {
         .contextMenu { foldAllMenu }
     }
 
+    /// The zach style's tier header, "01 · ACTIVE 7"; folded, "01 ▸ ACTIVE 7".
+    private func zachTierHeader(_ tier: TabTierSection, folded: Bool, number: Int) -> some View {
+        ZachLabel(number: number, folded: folded ? true : nil, title: tier.tier.rawValue, count: "\(tier.count)") {
+            if folded { foldedStatus(tier.urgency) }
+        }
+        .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(tier.tier.foldKey, in: foldedTabGroupsRaw) }
+        .contextMenu { foldAllMenu }
+    }
+
     /// A tier or repo header's right-click; the same two items are in the View menu.
     @ViewBuilder
     private var foldAllMenu: some View {
@@ -524,6 +554,48 @@ struct SidebarView: View {
         }
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
         .contextMenu { foldAllMenu } // the header row's; the "+" can carry its own
+    }
+
+    /// The zach style's repo header: a hairline over it (sectionRules), the repo's emoji before its
+    /// name (rightTitles), 11.5 pt. `underTier`: straight under a tier header, so it sits closer.
+    private func zachGroupHeader(_ section: TabSection, folded: Bool, indent: CGFloat, underTier: Bool, emoji: String?) -> some View {
+        let user = theme.user
+        let hovered = hoverTabGroup == section.id
+        return VStack(alignment: .leading, spacing: 0) {
+            if user.sectionRules { Rectangle().fill(ZachInk.rule).frame(height: 1).padding(.bottom, 4) }
+            HStack(spacing: user.rightTitles ? 6 : 4) {
+                if user.rightTitles, user.emoticons, let emoji {
+                    Text(emoji).font(.system(size: 11)).frame(width: 16)
+                }
+                Text(section.group.name)
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1).truncationMode(.tail)
+                Text(folded ? "▸ \(section.ids.count)" : "\(section.ids.count)").foregroundStyle(theme.faint)
+                Spacer(minLength: 0)
+                if folded { foldedStatus(section.urgency) }
+                Button { newSession(in: section, agent: NSEvent.modifierFlags.contains(.option) ? .agy : .claude) } label: {
+                    Text("+").font(ui(12)).frame(height: 11)
+                }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help("new claude session in \(section.group.name)\n⌥-click or right-click for agy")
+                    .contextMenu {
+                        Button("new claude session") { newSession(in: section, agent: .claude) }
+                        Button("new agy session") { newSession(in: section, agent: .agy) }
+                    }
+                    .opacity(hovered ? 1 : 0)
+                    .allowsHitTesting(hovered)
+            }
+            .font(ui(user.sectionRules || user.chromeSizes ? 11.5 : 10))
+        }
+        .padding(.leading, 10 + indent).padding(.trailing, 12)
+        .padding(.top, user.sectionRules ? (underTier ? 3 : 7) : 8)
+        .padding(.bottom, 2)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { hoverTabGroup = section.id } else if hoverTabGroup == section.id { hoverTabGroup = nil }
+        }
+        .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
+        .contextMenu { foldAllMenu }
     }
 
     /// A group's "+": a fresh claude (⌥-click or right-click: agy) at the root of the repo (or in the folder, for
@@ -642,7 +714,7 @@ struct SidebarView: View {
         let shut = isFolderCollapsed(f.id)
         return HStack(spacing: 6) {
             Text(shut ? "▸" : "▾").font(ui(10)).foregroundStyle(.tertiary).frame(width: 14)
-            Text(f.name).font(ui(11)).foregroundStyle(.secondary).lineLimit(1)
+            Text(f.name).font(ui(theme.user.chromeSizes ? 12 : 11)).foregroundStyle(.secondary).lineLimit(1)
             if shut { Text("\(count)").font(ui(10)).foregroundStyle(.tertiary) }
             Spacer(minLength: 0)
         }
@@ -701,7 +773,29 @@ struct SidebarView: View {
         return twins > 1 ? (r as NSString).abbreviatingWithTildeInPath : name
     }
 
+    @ViewBuilder
     private func sectionHeader(_ section: ProjectSection) -> some View {
+        if theme.user.numberedLabels { zachSectionHeader(section) } else { houseSectionHeader(section) }
+    }
+
+    /// The zach style's project section headers: "★" as a heading, the rest uppercase, unnumbered.
+    private func zachSectionHeader(_ section: ProjectSection) -> some View {
+        let count = isCollapsed(section) ? "▸ \(projects(in: section).count)"
+            : section == .review ? "\(projects(in: section).count)" : nil
+        return ZachLabel(title: section == .starred ? "★" : section.rawValue, count: count,
+                         top: section == .starred ? 14 : 10, heading: section == .starred)
+            .background(hoverSection == section ? theme.accentColor.opacity(0.15) : Color.clear)
+            .onTapGesture { toggleCollapse(section) }
+            .contextMenu {
+                if section != .review {
+                    Button("new folder") { startNaming(.new(section, parent: nil)) }
+                    Divider()
+                }
+                rootsMenu
+            }
+    }
+
+    private func houseSectionHeader(_ section: ProjectSection) -> some View {
         HStack(spacing: 4) {
             Text(section == .starred ? "★" : section.rawValue)
                 .foregroundStyle(.secondary)
@@ -1026,7 +1120,7 @@ private struct ProjectRow: View {
             if AppModel.shared.theme.user.emoticons {
                 Text(Emoji.forPath(project.path)).font(.system(size: 12))
             }
-            Text(project.name).font(ui(11)).lineLimit(1)
+            Text(project.name).font(ui(AppModel.shared.theme.user.chromeSizes ? 12.5 : 11)).lineLimit(1)
             if flagged != nil { Text("⚑").font(ui(9)).foregroundStyle(.secondary).fixedSize() }
             Spacer(minLength: 0)
             if hovering {
