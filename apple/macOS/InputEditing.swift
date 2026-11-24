@@ -61,9 +61,10 @@ extension KnifeTermView {
                 // What you typed into a program's input (Claude Code's box), as the Shift+arrow
                 // highlight. At the shell's own prompt, with nothing typed, or while the screen
                 // can't confirm it, the key goes on to Edit › Select All. Only the cursor's row
-                // can be highlighted, so input wrapped onto more rows highlights that row's part.
+                // can be highlighted, so input wrapped onto more rows also goes on to Select All:
+                // a highlight of one row's part would let Backspace leave the rest behind.
                 guard var m = editing.input, !m.text.isEmpty, !shellInForeground,
-                      let span = confirmedSpan(), !span.isEmpty else { return false }
+                      let span = confirmedSpan(), span == 0..<m.text.count else { return false }
                 selectNone()
                 sendEdit(m.selectAll(in: span))
                 editing.input = m
