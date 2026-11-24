@@ -115,6 +115,7 @@ final class AppModel: ObservableObject {
         agents.removeValue(forKey: tab.id)
         mainDone.remove(tab.id)
         pendingStop[tab.id]?.cancel(); pendingStop.removeValue(forKey: tab.id)
+        tab.background = BackgroundWork()
         saveSessionSoon()
         sync?.tabClosed(tab.id)
         Collab.shared.tabClosed(tab, byUser: byUser)
@@ -474,6 +475,7 @@ final class AppModel: ObservableObject {
     /// Ported from the Electron main process: working events animate; a Stop
     /// only chimes when no sub-agents are live, after a short quiet window.
     private func attention(id: Int, type: String, hook: [String: Any] = [:]) {
+        defer { settleBackground(id) }
         let tab = tabById[id]
         tab?.lastActivity = Date()
         if type == "StopFailure" { tab?.limited = hook["error"] as? String == "rate_limit" }
@@ -539,11 +541,21 @@ final class AppModel: ObservableObject {
                 self.markAttention(tab, fromBell: false)
                 self.tabStateChanged(tab)
             }
+            self.settleBackground(id)
             self.chime()
             self.publishAlert(id: id, type: "Stop", detail: self.tabById[id]?.lastReply)
         }
         pendingStop[id] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + stopQuiet, execute: work)
+    }
+
+    /// `tab.background.agents` follows the hook state above: the live sub-agent count while the
+    /// main turn has stopped and some are still running (a Stop that came early), else 0 — so it
+    /// clears on UserPromptSubmit, when the last SubagentStop lets the stop finish, and on SessionEnd.
+    private func settleBackground(_ id: Int) {
+        guard let tab = tabById[id] else { return }
+        let live = mainDone.contains(id) ? agents[id] ?? 0 : 0
+        if tab.background.agents != live { tab.background.agents = live }
     }
 
     func markAttention(_ tab: TabModel, fromBell: Bool) {
