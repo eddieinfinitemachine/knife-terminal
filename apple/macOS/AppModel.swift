@@ -19,6 +19,8 @@ final class AppModel: ObservableObject {
     private var napBlocker: NSObjectProtocol?
     private var saveTimer: Timer?
     private var debounceTimer: Timer?
+    private var backgroundTimer: Timer?
+    private var backgroundScanning = false
 
     func takeTabId() -> Int { defer { nextTabId += 1 }; return nextTabId }
 
@@ -63,6 +65,9 @@ final class AppModel: ObservableObject {
                 for wc in AppModel.shared.windows { wc.refreshTabGroups() } // a cd, and groups reordered by recency
                 AppModel.shared.checkSocket()
             }
+        }
+        backgroundTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+            Task { @MainActor in AppModel.shared.scanBackgroundCommands() }
         }
         if Self.syncAllowed {
             let publisher = SyncPublisher()
@@ -115,6 +120,7 @@ final class AppModel: ObservableObject {
         agents.removeValue(forKey: tab.id)
         mainDone.remove(tab.id)
         pendingStop[tab.id]?.cancel(); pendingStop.removeValue(forKey: tab.id)
+        tab.background = BackgroundWork()
         saveSessionSoon()
         sync?.tabClosed(tab.id)
         Collab.shared.tabClosed(tab, byUser: byUser)
@@ -474,6 +480,7 @@ final class AppModel: ObservableObject {
     /// Ported from the Electron main process: working events animate; a Stop
     /// only chimes when no sub-agents are live, after a short quiet window.
     private func attention(id: Int, type: String, hook: [String: Any] = [:]) {
+        defer { settleBackground(id) }
         let tab = tabById[id]
         tab?.lastActivity = Date()
         if type == "StopFailure" { tab?.limited = hook["error"] as? String == "rate_limit" }
@@ -539,11 +546,63 @@ final class AppModel: ObservableObject {
                 self.markAttention(tab, fromBell: false)
                 self.tabStateChanged(tab)
             }
+            self.settleBackground(id)
             self.chime()
             self.publishAlert(id: id, type: "Stop", detail: self.tabById[id]?.lastReply)
         }
         pendingStop[id] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + stopQuiet, execute: work)
+    }
+
+    /// `tab.background.agents` follows the hook state above: the live sub-agent count while the
+    /// main turn has stopped and some are still running (a Stop that came early), else 0 — so it
+    /// clears on UserPromptSubmit, when the last SubagentStop lets the stop finish, and on SessionEnd.
+    /// Background commands go the moment a turn starts: what runs then is Claude's to wait on.
+    private func settleBackground(_ id: Int) {
+        guard let tab = tabById[id] else { return }
+        var b = tab.background
+        b.agents = mainDone.contains(id) ? agents[id] ?? 0 : 0
+        if b != tab.background { tab.background = b }
+        if !tab.background.commands.isEmpty, !betweenTurns(tab) { tab.background.commands = [] }
+    }
+
+    // ─── Background commands: what a claude tab's Bash calls left running (BackgroundScan) ───
+
+    /// A claude tab between turns: its Stop has come (ready, or idle / the idle nag after it) and
+    /// none of its sub-agents still run. Only then is a Bash wrapper under it background work;
+    /// mid-turn it is a command Claude is waiting on. The Stop is required, not just an idle
+    /// status: a keypress answering a permission prompt also leaves the tab idle, and the command
+    /// it approves is Claude's to wait on. An Esc interrupt sends no Stop, so a background command
+    /// left by an interrupted turn shows from the next Stop on.
+    private func betweenTurns(_ tab: TabModel) -> Bool {
+        guard tab.opts.guest == nil, tab.sessionId != nil, tab.agents.isEmpty || tab.agents == [.claude],
+              !tab.working, tab.background.agents == 0, tab.status != .working else { return false }
+        return mainDone.contains(tab.id)
+    }
+
+    /// Every 5 s while some claude tab is between turns: one pass over the process table off the
+    /// main thread (about a millisecond), published to a tab only when its list changed.
+    private func scanBackgroundCommands() {
+        var shells: [Int: pid_t] = [:]
+        for tab in tabById.values {
+            if betweenTurns(tab), tab.shellPid > 0 { shells[tab.id] = tab.shellPid }
+            else if !tab.background.commands.isEmpty { tab.background.commands = [] }
+        }
+        guard !shells.isEmpty, !backgroundScanning else { return }
+        backgroundScanning = true
+        let pids = Set(shells.values)
+        Task.detached(priority: .utility) {
+            let found = BackgroundScan.commandsByShell(pids)
+            await MainActor.run {
+                let app = AppModel.shared
+                app.backgroundScanning = false
+                for (id, pid) in shells {   // a tab that started a turn or closed meanwhile is left alone
+                    guard let tab = app.tabById[id], tab.shellPid == pid, app.betweenTurns(tab) else { continue }
+                    let now = found[pid] ?? []
+                    if tab.background.commands != now { tab.background.commands = now }
+                }
+            }
+        }
     }
 
     func markAttention(_ tab: TabModel, fromBell: Bool) {
