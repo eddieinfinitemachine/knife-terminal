@@ -10,9 +10,12 @@ extension Notification.Name {
     static let knifeChatInsert = Notification.Name("knife.chatInsert") // object: window controller; userInfo["text"]: String
 }
 
-// Chrome type: Helvetica Now Text (system-installed); the terminal grid stays monospace.
+// Chrome type: Helvetica Now Text (system-installed), or the style's chrome font where it names
+// one; the terminal grid stays monospace.
+@MainActor
 func ui(_ size: CGFloat, bold: Bool = false) -> Font {
-    Font.custom(bold ? "HelveticaNowText-Medium" : "HelveticaNowText-Regular", size: size)
+    let f = AppModel.shared.theme.user.chromeFont ?? ("HelveticaNowText-Regular", "HelveticaNowText-Medium")
+    return Font.custom(bold ? f.bold : f.regular, size: size)
 }
 
 // Upstream's chat view and git panel are set in Space Mono.
@@ -1445,7 +1448,7 @@ struct FooterBar: View {
                 btn(autoClaude ? "claude on" : "claude off", on: autoClaude,
                     help: autoClaude ? "new tabs start Claude Code — ⌥⌘T or shift-click “new tab” for a plain shell"
                                      : "new tabs open a plain shell — click to start Claude Code in them") { autoClaude.toggle() }
-                btn("style: " + theme.user.id, help: "style profile — house: CW&T; plain: no emoticons, no bold, no grey-on-black, 12pt; ghostty: Ghostty colors, JetBrains Mono, Helvetica Now") { theme.cycleUser() }
+                btn("style: " + theme.user.id, help: "style profile — house: CW&T; plain: no emoticons, no bold, no grey-on-black, 12pt; ghostty: Ghostty colors, JetBrains Mono, Helvetica Now; zach: house colors in Zach's sidebar, dots and chat header") { theme.cycleUser() }
                 btn(hooksOn ? "alerts on" : "alerts off", on: hooksOn, help: "Claude Code hooks for working/attention alerts") {
                     _ = HooksInstaller.install(); hooksOn = HooksInstaller.installed()
                 }
