@@ -147,6 +147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         next.keyEquivalentModifierMask = [.command, .shift]; next.target = self
         let prev = view.addItem(withTitle: "Previous Tab", action: #selector(prevTab), keyEquivalent: "[")
         prev.keyEquivalentModifierMask = [.command, .shift]; prev.target = self
+        // the tabs you've been to, browser-style; greyed out with nowhere to go (validateMenuItem)
+        view.addItem(withTitle: "Back", action: #selector(historyBack), keyEquivalent: "[").target = self
+        view.addItem(withTitle: "Forward", action: #selector(historyForward), keyEquivalent: "]").target = self
         view.addItem(.separator())
         view.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
         main.addItem(withTitle: "View", action: nil, keyEquivalent: "").submenu = view
@@ -235,6 +238,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     @objc private func nextTab() { front?.cycle(1) }
     @objc private func prevTab() { front?.cycle(-1) }
+    @objc private func historyBack() { front?.stepHistory(-1) }
+    @objc private func historyForward() { front?.stepHistory(1) }
     @objc private func setDefault() { DefaultTerminal.register() }
     @objc private func installHooks() { _ = HooksInstaller.install() }
 
@@ -256,6 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if item.action == #selector(setAppearance(_:)), let raw = item.representedObject as? String {
             item.state = AppModel.shared.theme.mode.rawValue == raw ? .on : .off
         }
+        if item.action == #selector(historyBack) { return front?.canStepHistory(-1) ?? false }
+        if item.action == #selector(historyForward) { return front?.canStepHistory(1) ?? false }
         let size = AppModel.shared.theme.textSize, sizes = ThemeManager.textSizes
         if item.action == #selector(biggerText) { return size < sizes.upperBound }
         if item.action == #selector(smallerText) { return size > sizes.lowerBound }
