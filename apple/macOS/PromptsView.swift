@@ -7,6 +7,8 @@ import AppKit
 struct PromptSections: View {
     let controller: KnifeWindowController
     let repo: RepoKey?   // the active tab's; nil hides the repo section
+    /// The zach style's numbered headers: the number the first one (prompts) gets; nil = house headers.
+    var firstNumber: Int? = nil
     @ObservedObject private var store = AppModel.shared.prompts
     @ObservedObject private var pile = AppModel.shared.clips
     @AppStorage("knife.collapsedSections") private var collapsedRaw = ""
@@ -14,11 +16,12 @@ struct PromptSections: View {
     /// The pile as it was when the pointer arrived over it: a used clip stays put (dimmed)
     /// until the pointer leaves, so the rows never slide under a click.
     @State private var frozenClips: [String]?
+    @ObservedObject private var theme = AppModel.shared.theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             let global = store.all.filter { $0.repo == nil }
-            header("prompts", fold: "prompts", count: global.count) {
+            header("prompts", fold: "prompts", count: global.count, number: firstNumber) {
                 addButton(help: "save a prompt") { editing = PromptDraft() }
             }
             if !isCollapsed("prompts") {
@@ -26,7 +29,8 @@ struct PromptSections: View {
             }
             if let repo {
                 let kept = store.all.filter { $0.repo == repo.key }
-                header(repo.name, fold: "prompts:repo", count: kept.count, help: "prompts kept to \(repo.key)") {
+                header(repo.name, fold: "prompts:repo", count: kept.count, help: "prompts kept to \(repo.key)",
+                       number: firstNumber.map { $0 + 1 }) {
                     addButton(help: "save a prompt for \(repo.name)") { editing = PromptDraft(repo: repo) }
                 }
                 if !isCollapsed("prompts:repo") {
@@ -35,6 +39,9 @@ struct PromptSections: View {
             }
             clipboard
         }
+        .preference(key: NextSectionNumber.self, value: firstNumber.map {
+            $0 + 1 + (repo != nil ? 1 : 0) + ((frozenClips ?? pile.clips).isEmpty ? 0 : 1)
+        } ?? 0)
         .sheet(item: $editing) { draft in
             PromptEditor(draft: draft, save: save, cancel: { editing = nil })
         }
@@ -82,10 +89,17 @@ struct PromptSections: View {
         let shown = frozenClips ?? pile.clips
         if !shown.isEmpty {
             VStack(alignment: .leading, spacing: 1) {
-                header("clipboard", fold: "clipboard", count: shown.count) {
-                    Button(action: pile.clear) { Text("clear").font(ui(10)) }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .help("empty the pile")
+                header("clipboard", fold: "clipboard", count: shown.count,
+                       number: firstNumber.map { $0 + 1 + (repo != nil ? 1 : 0) }) {
+                    if firstNumber != nil {
+                        Button(action: pile.clear) { Text("clear").font(ui(11)) }
+                            .buttonStyle(.plain).foregroundStyle(theme.faint)
+                            .help("empty the pile")
+                    } else {
+                        Button(action: pile.clear) { Text("clear").font(ui(10)) }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .help("empty the pile")
+                    }
                 }
                 if !isCollapsed("clipboard") {
                     ForEach(shown, id: \.self) { clip in
@@ -109,8 +123,23 @@ struct PromptSections: View {
     // ─── Pieces ───
 
     /// Same type and spacing as the project section headers; click the title to fold.
-    private func header<Trailing: View>(_ title: String, fold: String, count: Int, help: String? = nil,
+    /// `number`: the zach style's "03 ▸ PROMPTS" instead.
+    @ViewBuilder
+    private func header<Trailing: View>(_ title: String, fold: String, count: Int, help: String? = nil, number: Int? = nil,
                                         @ViewBuilder trailing: () -> Trailing) -> some View {
+        if let number {
+            let t = trailing()
+            ZachLabel(number: number, folded: isCollapsed(fold), title: title,
+                      count: isCollapsed(fold) && count > 0 ? "\(count)" : nil) { t }
+                .onTapGesture { toggleCollapse(fold) }
+                .help(help ?? "")
+        } else {
+            houseHeader(title, fold: fold, count: count, help: help, trailing: trailing)
+        }
+    }
+
+    private func houseHeader<Trailing: View>(_ title: String, fold: String, count: Int, help: String?,
+                                             @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 4) {
             Text(isCollapsed(fold) ? "▸" : "▾").foregroundStyle(.tertiary)
             Text(title).foregroundStyle(.secondary).lineLimit(1)
@@ -128,13 +157,13 @@ struct PromptSections: View {
     }
 
     private func addButton(help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text("+").font(ui(12)) }
+        Button(action: action) { Text("+").font(ui(firstNumber != nil ? 15 : 12)) }
             .buttonStyle(.plain).foregroundStyle(.secondary)
             .help(help)
     }
 
     private func row(_ label: String, dim: Bool = false, help: String?, action: @escaping () -> Void) -> some View {
-        Text(label).font(ui(11)).lineLimit(1).truncationMode(.tail)
+        Text(label).font(ui(theme.user.chromeSizes ? 12.5 : 11)).lineLimit(1).truncationMode(.tail)
             .foregroundStyle(dim ? Color.secondary.opacity(0.6) : Color.primary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10).padding(.vertical, 3)

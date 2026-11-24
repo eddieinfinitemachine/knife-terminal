@@ -31,6 +31,8 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     /// name is fixed (a project tab, or a renamed one) it's Claude Code's terminal title —
     /// its own running summary of the conversation — unless the user wrote one in rename.
     @Published var context: String?
+    /// Sub-agents and background shell commands still running after the agent's turn ended.
+    @Published var background = BackgroundWork()
     var renamed = false          // the user named a plain shell: its terminal titles now feed `context`
     var contextPinned = false    // the user wrote the context: terminal titles no longer replace it
     var titleIsFixed: Bool { opts.title != nil || renamed }

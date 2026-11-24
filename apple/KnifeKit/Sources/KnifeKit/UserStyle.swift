@@ -27,6 +27,26 @@ public struct UserStyle: Sendable, Equatable {
     /// A face that isn't installed falls back to the system font.
     public var chromeFont: (regular: String, bold: String)? = nil
 
+    // The zach look (2026-11-24 mock). Each is off unless a profile turns it on, so the
+    // other profiles draw exactly as they did.
+    /// Zach's type sizes in the sidebar: tab rows 13, project rows 12.5, repo headers 11.5.
+    public var chromeSizes = false
+    /// The active tab row is a solid ink bar (light on dark, black on light) with paper text.
+    public var inkActive = false
+    /// Section headers read "01 · ACTIVE 7": uppercase, tracked, numbered in drawn order.
+    public var numberedLabels = false
+    /// Hairline rules above each section header and repo group, Zach's heading levels.
+    public var sectionRules = false
+    /// Tab titles right-aligned with the dot in a fixed right-hand column, × on the left;
+    /// the emoji moves to the repo header and the status words give way to the dot.
+    public var rightTitles = false
+    /// One line at the top of the sidebar saying what each dot means.
+    public var dotKey = false
+    /// Zach's dots (TabDot): idle, working, input needed, background agents / shell, dormant.
+    public var zachDots = false
+    /// The repo (· worktree branch) and chat title in a header above the terminal.
+    public var chatHeader = false
+
     public static func == (a: UserStyle, b: UserStyle) -> Bool { a.id == b.id }
 
     public static let plain = UserStyle(id: "plain", emoticons: false, boldText: false, greyOnBlack: false,
@@ -39,7 +59,15 @@ public struct UserStyle: Sendable, Equatable {
                                           termFontDelta: 0, greyReplacementHex: nil, accentHex: nil,
                                           ghosttyPalette: true, termFont: "JetBrains Mono",
                                           chromeFont: ("HelveticaNowText-Regular", "HelveticaNowText-Medium"))
-    public static let all: [UserStyle] = [.plain, .house, .ghostty]
+    /// Zach's look over the house style: same palette, terminal font, emoji, bold and greys;
+    /// Helvetica Now Display chrome, ink active row, numbered sections with rules, right-aligned
+    /// titles, his dots and their key, and a chat header (mock: "Your pick", 2026-11-24).
+    public static let zach = UserStyle(id: "zach", emoticons: true, boldText: true, greyOnBlack: true,
+                                       termFontDelta: 0, greyReplacementHex: nil, accentHex: nil,
+                                       chromeFont: ("HelveticaNowDisplay-Regular", "HelveticaNowDisplay-Md"),
+                                       chromeSizes: true, inkActive: true, numberedLabels: true, sectionRules: true,
+                                       rightTitles: true, dotKey: true, zachDots: true, chatHeader: true)
+    public static let all: [UserStyle] = [.plain, .house, .ghostty, .zach]
 
     public static func named(_ id: String?) -> UserStyle? {
         let id = ["taylor": "plain", "cw": "house"][id ?? ""] ?? id // ids saved before 1.3.10
