@@ -19,6 +19,8 @@ final class AppModel: ObservableObject {
     private var napBlocker: NSObjectProtocol?
     private var saveTimer: Timer?
     private var debounceTimer: Timer?
+    private var backgroundTimer: Timer?
+    private var backgroundScanning = false
 
     func takeTabId() -> Int { defer { nextTabId += 1 }; return nextTabId }
 
@@ -63,6 +65,9 @@ final class AppModel: ObservableObject {
                 for wc in AppModel.shared.windows { wc.refreshTabGroups() } // a cd, and groups reordered by recency
                 AppModel.shared.checkSocket()
             }
+        }
+        backgroundTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+            Task { @MainActor in AppModel.shared.scanBackgroundCommands() }
         }
         if Self.syncAllowed {
             let publisher = SyncPublisher()
@@ -552,10 +557,53 @@ final class AppModel: ObservableObject {
     /// `tab.background.agents` follows the hook state above: the live sub-agent count while the
     /// main turn has stopped and some are still running (a Stop that came early), else 0 — so it
     /// clears on UserPromptSubmit, when the last SubagentStop lets the stop finish, and on SessionEnd.
+    /// Background commands go the moment a turn starts: what runs then is Claude's to wait on.
     private func settleBackground(_ id: Int) {
         guard let tab = tabById[id] else { return }
-        let live = mainDone.contains(id) ? agents[id] ?? 0 : 0
-        if tab.background.agents != live { tab.background.agents = live }
+        var b = tab.background
+        b.agents = mainDone.contains(id) ? agents[id] ?? 0 : 0
+        if b != tab.background { tab.background = b }
+        if !tab.background.commands.isEmpty, !betweenTurns(tab) { tab.background.commands = [] }
+    }
+
+    // ─── Background commands: what a claude tab's Bash calls left running (BackgroundScan) ───
+
+    /// A claude tab between turns: the turn is over (ready; idle after an interrupt or a keypress;
+    /// the idle nag after a Stop) and none of its sub-agents still run. Only then is a Bash wrapper
+    /// under it background work; mid-turn it is a command Claude is waiting on.
+    private func betweenTurns(_ tab: TabModel) -> Bool {
+        guard tab.opts.guest == nil, tab.sessionId != nil, tab.agents.isEmpty || tab.agents == [.claude],
+              !tab.working, tab.background.agents == 0 else { return false }
+        switch tab.status {
+        case .ready, .idle: return true
+        case .needsInput: return mainDone.contains(tab.id)   // idle_prompt after Stop, not a permission prompt mid-turn
+        case .working: return false
+        }
+    }
+
+    /// Every 5 s while some claude tab is between turns: one pass over the process table off the
+    /// main thread (about a millisecond), published to a tab only when its list changed.
+    private func scanBackgroundCommands() {
+        var shells: [Int: pid_t] = [:]
+        for tab in tabById.values {
+            if betweenTurns(tab), tab.shellPid > 0 { shells[tab.id] = tab.shellPid }
+            else if !tab.background.commands.isEmpty { tab.background.commands = [] }
+        }
+        guard !shells.isEmpty, !backgroundScanning else { return }
+        backgroundScanning = true
+        let pids = Set(shells.values)
+        Task.detached(priority: .utility) {
+            let found = BackgroundScan.commandsByShell(pids)
+            await MainActor.run {
+                let app = AppModel.shared
+                app.backgroundScanning = false
+                for (id, pid) in shells {   // a tab that started a turn or closed meanwhile is left alone
+                    guard let tab = app.tabById[id], tab.shellPid == pid, app.betweenTurns(tab) else { continue }
+                    let now = found[pid] ?? []
+                    if tab.background.commands != now { tab.background.commands = now }
+                }
+            }
+        }
     }
 
     func markAttention(_ tab: TabModel, fromBell: Bool) {
