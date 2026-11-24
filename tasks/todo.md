@@ -390,3 +390,21 @@ HelveticaNowText faces for ghostty, so neither changes. Structural-only changes 
 empty until the other branch fills `TabModel.background`. Zach's type sizes cover the sidebar only (footer stays at
 house sizes). Not run: nothing was launched, so the look, the wrap of the dot key, truncation of long right-aligned
 titles, hover/× behaviour and the header's height against the terminal grid are unverified by eye.
+
+## agy: context + usage limits under the prompt (2026-11-24)
+
+Eddie, with a screenshot of an agy tab: "for agy i want to see context as well like i have for claude as well as usage limits".
+
+Claude's gauges are not Knife's: they come from `~/.claude/statusline.sh` (Claude Code's `statusLine`). agy 1.5.16 has the
+same hook, so this is config outside the repo; no Knife code changed.
+
+- [x] Payload captured from a live agy (throwaway tmux session, session-only `--settings`): `context_window` has Claude Code's field names; `quota` has `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly` as `{remaining_fraction, reset_in_seconds}`
+- [x] `~/.gemini/antigravity-cli/statusline.sh`: line 1 context bar · % · used/window · left; line 2 session + week for the running model's family, then the other family (bars dropped, then the family dropped, as `terminal_width` shrinks). Same bars and colour ramp as the Claude script; shows % used
+- [x] `statusLine` in `~/.gemini/antigravity-cli/settings.json` (`stack_with_default: true`, so agy's own mode · model · effort line stays); backup beside it as `settings.json.bak-pre-statusline`
+- [x] Checked: script under bash 3.2 against captured and edited payloads (first render, after a turn, Claude model, no quota, unknown bucket, bad JSON, widths 160/120/100/60); a new `agy` shows both lines; a session started before the change shows them after `/statusline on`
+- [ ] Eddie's eyes: colours in a Knife tab (tmux downsampled them), and the context bar moving over a long session
+
+**Review.** After a one-word turn agy reported 30,737 of 1,048,576 tokens and its own `used_percentage` was 2.93, so the bar
+reads the same number agy does. Not checked: a session with subagents, and whether the two extra rows crowd a short tab.
+The chat view / phone `UsageBar` parser doesn't lift these (it expects `5h ██████████ 42% (2h30m)`), same as with the
+current Claude script.
