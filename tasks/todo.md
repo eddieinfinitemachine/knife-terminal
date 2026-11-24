@@ -348,7 +348,8 @@ after that is committed (done: 2223889). No new chrome: menus and existing rows 
 - [x] Right-click a tab row → Rename… (same as double-click)
 - [x] Phone (`knife-2-qw-phone`, 3 commits): chat page going blank (plain VStack; the Mac already caps at 50 messages, `TranscriptReader.chatData`), repo name above each chat title; Mac: alert "<name>: folder not found on this Mac" when the phone opens a missing folder with no remote
 - [x] `make mac`, iOS compile, logic tests, review both branches; trial merge of both branches + the other session's uncommitted agy diff in a scratch worktree: no conflicts, `make mac` BUILD SUCCEEDED
-- [ ] Merge into knife-2 + `make install-mac` / `install-mac-2` once Eddie says go; he relaunches
+- [x] Eddie: "yes commit it": the agy WIP committed (2223889), both branches merged (c5061d9, ec8115b; todo.md conflict kept both sections), `make install-mac` + `make install-mac-2` BUILD SUCCEEDED, signatures verify; previous apps zipped beside each session.json as "(1.4.43+agy build).zip". Not relaunched (this session runs inside Knife)
+- [ ] Hands-on after Eddie relaunches: ⌘A then Backspace in a Claude box; ⌘A at a zsh prompt; ⌘[ / ⌘] into a folded group; header right-click = Fold All while the "+" keeps the agy menu; Rename… from a tab's right-click; phone chat no longer blanks
 
 **Review (Mac items, `knife-2-qw-mac`).** `make mac` BUILD SUCCEEDED after each feature. Pure logic tested by swiftc
 scripts compiling the real files (kept out of the repo): `InputEdit.selectAll` 20/20, `TabHistory` 28/28,
