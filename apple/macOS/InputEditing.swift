@@ -2,8 +2,9 @@ import AppKit
 import SwiftTerm
 
 // ─── Editing what you've typed, as in a text field (the model is InputEdit) ───
-// Shift+←/→/↑/↓/Home/End highlight it; typing, Backspace or ⌘X replace or remove the highlight (or
-// a mouse selection inside it); ⌘C copies it; ⌘Z/⌘⇧Z undo and redo back to where the input
+// Shift+←/→/↑/↓/Home/End highlight it, ⌘A all of it (in a program's input, not at the shell's
+// prompt); typing, Backspace or ⌘X replace or remove the highlight (or a mouse selection inside
+// it); ⌘C copies it; ⌘Z/⌘⇧Z undo and redo back to where the input
 // started. Only while a line editor reads keys raw on the primary screen, and only on what the
 // screen has just confirmed. Whatever Knife can't follow — Enter, ^C, Esc, ↑/↓, Tab, a click,
 // text from the sidebar — ends tracking, and keys go through as before.
@@ -55,6 +56,18 @@ extension KnifeTermView {
                 sendEdit(m.remove(r))
                 editing.input = m
                 selectNone()
+                return true
+            case ("a", false):
+                // What you typed into a program's input (Claude Code's box), as the Shift+arrow
+                // highlight. At the shell's own prompt, with nothing typed, or while the screen
+                // can't confirm it, the key goes on to Edit › Select All. Only the cursor's row
+                // can be highlighted, so input wrapped onto more rows highlights that row's part.
+                guard var m = editing.input, !m.text.isEmpty, !shellInForeground,
+                      let span = confirmedSpan(), !span.isEmpty else { return false }
+                selectNone()
+                sendEdit(m.selectAll(in: span))
+                editing.input = m
+                paintHighlight()
                 return true
             case ("z", let redo):
                 guard var m = editing.input, confirmedSpan() != nil,
@@ -159,6 +172,13 @@ extension KnifeTermView {
         guard !getTerminal().isCurrentBufferAlternate, let fd = process?.childfd, fd >= 0 else { return false }
         var tio = termios()
         return tcgetattr(fd, &tio) == 0 && tio.c_lflag & tcflag_t(ICANON) == 0
+    }
+
+    /// The shell itself has the terminal — its prompt — rather than a program it started.
+    private var shellInForeground: Bool {
+        guard let p = process, p.childfd >= 0 else { return false }
+        let fg = tcgetpgrp(p.childfd)
+        return fg > 0 && fg == p.shellPid
     }
 
     /// The cursor's row, while the view shows the live screen.

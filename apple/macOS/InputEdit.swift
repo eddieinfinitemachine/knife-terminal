@@ -109,6 +109,14 @@ struct InputEdit {
         return walk(to: max(0, min(text.count, target)))
     }
 
+    /// ⌘A: highlight `r` (what the screen shows of the text), the free end at its end, as a text
+    /// field's Select All leaves it — Shift+arrows then move that end, as they would there.
+    mutating func selectAll(in r: Range<Int>) -> [Key] {
+        anchor = max(0, min(text.count, r.lowerBound))
+        run = nil
+        return walk(to: max(0, min(text.count, r.upperBound)))
+    }
+
     /// ← / → on a highlight drop it at its start or end, as a text field does.
     mutating func collapse(toEnd: Bool) -> [Key] {
         let h = highlight
