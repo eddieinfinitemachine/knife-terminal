@@ -568,17 +568,16 @@ final class AppModel: ObservableObject {
 
     // ─── Background commands: what a claude tab's Bash calls left running (BackgroundScan) ───
 
-    /// A claude tab between turns: the turn is over (ready; idle after an interrupt or a keypress;
-    /// the idle nag after a Stop) and none of its sub-agents still run. Only then is a Bash wrapper
-    /// under it background work; mid-turn it is a command Claude is waiting on.
+    /// A claude tab between turns: its Stop has come (ready, or idle / the idle nag after it) and
+    /// none of its sub-agents still run. Only then is a Bash wrapper under it background work;
+    /// mid-turn it is a command Claude is waiting on. The Stop is required, not just an idle
+    /// status: a keypress answering a permission prompt also leaves the tab idle, and the command
+    /// it approves is Claude's to wait on. An Esc interrupt sends no Stop, so a background command
+    /// left by an interrupted turn shows from the next Stop on.
     private func betweenTurns(_ tab: TabModel) -> Bool {
         guard tab.opts.guest == nil, tab.sessionId != nil, tab.agents.isEmpty || tab.agents == [.claude],
-              !tab.working, tab.background.agents == 0 else { return false }
-        switch tab.status {
-        case .ready, .idle: return true
-        case .needsInput: return mainDone.contains(tab.id)   // idle_prompt after Stop, not a permission prompt mid-turn
-        case .working: return false
-        }
+              !tab.working, tab.background.agents == 0, tab.status != .working else { return false }
+        return mainDone.contains(tab.id)
     }
 
     /// Every 5 s while some claude tab is between turns: one pass over the process table off the
