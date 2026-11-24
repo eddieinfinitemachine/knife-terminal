@@ -190,7 +190,11 @@ struct SessionDetailView: View {
         return VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    // Not lazy: a lazy stack anchored to the bottom loses its place when rows
+                    // change height under it (a reply re-flowing, a tool row opening) and the
+                    // page goes blank. The Mac sends at most 50 messages
+                    // (TranscriptReader.chatData), so drawing them all is cheap.
+                    VStack(alignment: .leading, spacing: 14) {
                         ForEach(shown) { m in messageRow(m) }
                         if let p = screenPrompt(tab) { promptCard(p, tab) }
                         if tab.working { workingRow }

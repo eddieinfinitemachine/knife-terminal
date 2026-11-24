@@ -283,7 +283,12 @@ final class SyncPublisher {
             case let machine? where machine != Manifest.machine:
                 forward(to: machine, path: path)
             default:
-                AppModel.shared.openProject(project, cmd: path.hasPrefix("codex:") ? "codex" : "claude")
+                // a folder that's gone with no remote to clone: say so, or the phone's spinner just stops
+                // (the push shows only the message, so it carries the name)
+                if !AppModel.shared.openProject(project, cmd: path.hasPrefix("codex:") ? "codex" : "claude") {
+                    let name = (project as NSString).lastPathComponent
+                    publishAlert(tabTitle: name, message: "\(name): folder not found on this Mac")
+                }
             }
         }
         // phone asked to close a tab

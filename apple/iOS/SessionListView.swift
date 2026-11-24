@@ -94,7 +94,7 @@ struct SessionListView: View {
                         Section {
                             ForEach(rows) { tab in
                                 NavigationLink(value: tab.id) {
-                                    SessionRow(tab: tab, snippet: snippets[tab.id],
+                                    SessionRow(tab: tab, repo: repo(of: tab), snippet: snippets[tab.id],
                                                machine: store.machines.count > 1 ? TabIds.machine(of: tab.tabId, among: store.machines) : nil)
                                 }
                                 .swipeActions(edge: .trailing) {
@@ -195,6 +195,24 @@ struct SessionListView: View {
         .onReceive(store.$tabs) { rebuildSnippets($0) }
     }
 
+    /// The repo a session runs in, for the caption over its title: the deepest known
+    /// project holding its folder, else the folder's own name (a worktree counts as its
+    /// main checkout). Nil when the title already says it.
+    private func repo(of tab: MirroredTab) -> String? {
+        guard var cwd = tab.cwd, !cwd.isEmpty else { return nil }
+        for marker in ["/.claude/worktrees/", "/.worktrees/"] {
+            if let r = cwd.range(of: marker) { cwd = String(cwd[..<r.lowerBound]) }
+        }
+        let owner = store.projects
+            .filter { cwd == $0.path || cwd.hasPrefix($0.path + "/") }
+            .max { $0.path.count < $1.path.count }
+        let name = owner?.name ?? (cwd as NSString).lastPathComponent
+        guard !name.isEmpty, name != "/" else { return nil }
+        // titles lead with a status glyph ("✳ knife-terminal"); compare what follows it
+        let title = tab.title.drop { !$0.isLetter && !$0.isNumber }
+        return title.caseInsensitiveCompare(name) == .orderedSame ? nil : name
+    }
+
     /// The last thing each session said — Claude's newest reply, or the tool it
     /// is running if it hasn't spoken since.
     private func rebuildSnippets(_ tabs: [MirroredTab]) {
@@ -290,6 +308,7 @@ struct ProjectRow: View {
 
 struct SessionRow: View {
     let tab: MirroredTab
+    var repo: String? = nil      // the project folder, over the title
     let snippet: String?
     var machine: String? = nil   // which Mac runs it, when there is more than one
     @State private var pulse = false
@@ -308,6 +327,7 @@ struct SessionRow: View {
                 .onChange(of: isPulsing) { _, now in pulse = now }
             Text(tab.emoji)
             VStack(alignment: .leading, spacing: 3) {
+                if let repo { Text(repo).font(ui(11)).foregroundStyle(.secondary).lineLimit(1) }
                 // Titles run long ("✳ Website interactivity and launch dates") — two
                 // lines rather than a cut-off one; the group header carries the status.
                 Text(tab.title).font(ui(15, bold: tab.attention)).lineLimit(2)

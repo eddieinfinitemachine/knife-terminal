@@ -217,15 +217,18 @@ final class AppModel: ObservableObject {
     /// Open a project by a path from any machine's manifest entry: this
     /// machine's checkout when it has one, else clone it first (a lazy clone
     /// on first use — the manifest carries the remote, not the checkout).
-    func openProject(_ path: String, cmd: String) {
+    /// False when there is nothing to open: no folder here and no remote to clone.
+    @discardableResult
+    func openProject(_ path: String, cmd: String) -> Bool {
         let (local, ref) = Manifest.resolve(path: path)
-        if let local { dispatchOpen(local, cmd: cmd); return }
-        guard let remote = ref?.remote else { return }
+        if let local { dispatchOpen(local, cmd: cmd); return true }
+        guard let remote = ref?.remote else { return false }
         let dir = Manifest.dir + "/projects", name = Manifest.cloneName(remote)
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let wc = frontWindow() ?? newWindow(withTab: false)
         wc.addTab(TabOptions(cwd: dir, cmd: "git clone \(shellQuote(remote)) \(shellQuote(name)) && cd \(shellQuote(name)) && \(cmd)",
                              title: name, restoreCmd: cmd == "claude" ? "claude -c" : "codex resume --last"))
+        return true
     }
 
     // ─── Agents: one CLI per tab, or several debating the same task (knife-debate.sh) ───
