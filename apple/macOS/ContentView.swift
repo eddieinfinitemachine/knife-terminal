@@ -431,6 +431,7 @@ struct SidebarView: View {
                 targetId: tab.id, drag: $drag, controller: controller,
                 sameGroup: sameShownGroup, end: endDrag))
             .contextMenu {
+                Button("Rename…") { startTabRename(tab) } // this row's tab, as a double-click does
                 if tab.opts.guest == nil {
                     AgentMenu(dir: { tab.currentCwd ?? tab.opts.cwd })
                     Button("Invite to Session…") { Collab.shared.invite(tab) }
