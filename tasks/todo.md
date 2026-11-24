@@ -322,3 +322,28 @@ Branch `knife-2-agy-status` off `knife-2`. Not merged, not pushed, not installed
 running when Knife adds the hooks report nothing until restarted. The alert/push says "ready for input" (agy's Stop
 carries no reply text). The footer model button and chat pane still fall back to the newest Claude/Codex transcript in
 an agy tab's folder, as before this change.
+
+## Zach batch 3: quick wins (2026-11-24)
+
+Source: zach/main PRs #23–#31 (his Electron app, used for reference only). Two worktrees off knife-2 673a983:
+`~/Code/.worktrees/knife-qw-mac` (branch `knife-2-qw-mac`) and `~/Code/.worktrees/knife-qw-phone` (`knife-2-qw-phone`).
+The main checkout has another session's uncommitted agy work in AppDelegate / ContentView / WindowController; merge
+after that is committed. No new chrome: menus and existing rows only (look changes go through the styling mock).
+
+- [x] ⌘A in a Claude tab highlights only the typed input (the Shift+arrow highlight); nothing typed or a plain shell → Select All
+- [x] Back / forward through the tabs you've visited: ⌘[ / ⌘] (View menu), per window, browser-style; skips closed tabs
+- [x] Fold all / unfold all sidebar groups: View menu + right-click a tier or repo header
+- [x] Right-click a tab row → Rename… (same as double-click)
+- [ ] Phone: chat page going blank, repo name above each chat title; Mac: alert when the phone opens a missing folder with no remote
+- [ ] `make mac`, iOS compile, logic tests, review both branches
+- [ ] Merge into knife-2 + `make install-mac` / `install-mac-2` once Eddie says go; he relaunches
+
+**Review (Mac items, `knife-2-qw-mac`).** `make mac` BUILD SUCCEEDED after each feature. Pure logic tested by swiftc
+scripts compiling the real files (kept out of the repo): `InputEdit.selectAll` 20/20, `TabHistory` 28/28,
+`TabGroups.foldingAll` 10/10. KnifeKit untouched. ⌘A counts as "a Claude tab" when the pty's foreground process group
+isn't the shell (checked with `tcgetpgrp`, so Codex and other raw-mode programs get it too); at the shell's prompt it
+is Select All. Wrapped input highlights only the cursor's row (the overlay is one row). Back/Forward reach a folded
+group's tab through the existing `revealing` on active-id change (read, not seen; needs the sidebar open, like ⌘1–9).
+Fold All has no shortcut. Not checked by hand, since nothing was launched: ⌘A in a live Claude box then ⌘C / Backspace
+/ typing, ⌘A at a zsh prompt and in vim, ⌘[ / ⌘] greying out and landing in folded groups, both header right-click
+menus (and the "+" keeping its own once the other branch lands), Rename… from the menu opening the alert.
