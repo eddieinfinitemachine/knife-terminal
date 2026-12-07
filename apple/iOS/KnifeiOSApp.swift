@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import CloudKit
 import UserNotifications
 import KnifeKit
@@ -23,7 +24,7 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         UNUserNotificationCenter.current().delegate = self
         if !DemoData.enabled {
             // Silent CloudKit pushes keep the mirror fresh and need no permission;
-            // only ask for the visible kind if the alerts switch is on.
+            // only request visible notification authorization when the user opted in.
             if UserDefaults.standard.bool(forKey: MirrorStore.alertsKey) {
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
             }
@@ -32,8 +33,7 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         return true
     }
 
-    // Share invitations (collaborative mode) arrive through the window scene, so the app needs
-    // a scene delegate even though SwiftUI runs the scene.
+    // Share invitations (collaborative mode) arrive through the window scene.
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let cfg = UISceneConfiguration(name: nil, sessionRole: session.role)
@@ -50,7 +50,6 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         }
     }
 
-    // show pushes while the app is foregrounded too
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -60,7 +59,7 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
 
 final class ShareSceneDelegate: NSObject, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        if let m = options.cloudKitShareMetadata { MirrorStore.shared.accept(m) } // cold launch from the link
+        if let m = options.cloudKitShareMetadata { MirrorStore.shared.accept(m) }
     }
     func windowScene(_ windowScene: UIWindowScene, userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
         MirrorStore.shared.accept(metadata)
@@ -70,28 +69,59 @@ final class ShareSceneDelegate: NSObject, UIWindowSceneDelegate {
 struct RootView: View {
     @EnvironmentObject var store: MirrorStore
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var palette: KnifePalette { .resolve(scheme, contrast: contrast) }
 
     var body: some View {
         Group {
             if store.iCloudAvailable || !store.tabs.isEmpty {
                 SessionListView()
             } else {
-                VStack(spacing: 16) {
-                    Text("Knife Terminal").font(ui(15, bold: true))
-                    Text("Sign into iCloud in Settings to mirror your Mac's terminal.")
-                        .font(ui(15))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 40)
+                ContentUnavailableView {
+                    Label("iCloud Required", systemImage: "icloud.slash")
+                        .font(ui(20, bold: true, relativeTo: .title3))
+                        .foregroundStyle(palette.inkStrong)
+                } description: {
+                    Text("Sign in to iCloud in Settings to mirror your Mac's Knife Terminal sessions.")
+                        .font(ui(15, relativeTo: .body))
+                        .foregroundStyle(palette.inkSecondary)
+                } actions: {
+                    VStack(spacing: 12) {
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            Text("Open Settings")
+                                .font(ui(15, bold: true, relativeTo: .body))
+                                .foregroundStyle(palette.canvas)
+                                .frame(minWidth: 160, minHeight: 36)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(palette.accent)
+
+                        Button {
+                            Task { await store.refresh() }
+                        } label: {
+                            Text("Check Again")
+                                .font(ui(15, relativeTo: .body))
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(palette.accent)
+                    }
+                    .padding(.top, 4)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.canvas.ignoresSafeArea())
             }
         }
         .task { await store.startup() }
         // Pushes are best-effort (iOS throttles silent ones and drops them in Low Power Mode),
-        // so while the app is on screen it also asks: a fetch with a change token is one small request.
+        // so while active we poll incrementally with the change token.
         .task(id: phase) {
             guard phase == .active else { return }
-            CloudSync.log("foreground") // the log is the only way to see what the phone did
+            if !DemoData.enabled { CloudSync.log("foreground") }
             while !Task.isCancelled {
                 await store.refresh()
                 try? await Task.sleep(for: .seconds(4))

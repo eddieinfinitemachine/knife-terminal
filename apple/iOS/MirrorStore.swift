@@ -1,7 +1,73 @@
 import SwiftUI
+import UIKit
 import CloudKit
 import KnifeKit
 import UserNotifications
+
+// ─── Per-session UI state for zero-loss fold continuity (iPhone Duo compact ↔ regular) ───
+
+/// Local optimistic echo for a message just sent over CloudKit.
+struct SentEcho: Identifiable, Equatable {
+    let id: UUID
+    let text: String
+    let sent: Date
+    let after: String?
+    let stamp: Date
+
+    init(text: String, after: String?, stamp: Date) {
+        self.id = UUID()
+        self.text = text
+        self.sent = Date()
+        self.after = after
+        self.stamp = stamp
+    }
+}
+
+/// What is being composed. Its own `@Observable` read only by the composer bar so
+/// every keystroke redraws only the input bar, never the transcript above it.
+@MainActor
+@Observable
+final class Compose {
+    /// Set once the session is known: unsent drafts survive tab switches, folds, and relaunches.
+    var key: String? {
+        didSet {
+            guard key != oldValue else { return }
+            draft = key.flatMap { UserDefaults.standard.string(forKey: $0) } ?? ""
+        }
+    }
+    var draft = "" {
+        didSet {
+            if let key {
+                UserDefaults.standard.set(draft.isEmpty ? nil : draft, forKey: key)
+            }
+        }
+    }
+    var focused = false
+    /// Picked, taken, or pasted photos waiting as thumbnails above the input until send.
+    var attached: [(id: UUID, thumb: UIImage, b64: String)] = []
+}
+
+/// Survives `NavigationSplitView` compact ↔ regular reparenting when folding/unfolding iPhone Duo.
+@MainActor
+@Observable
+final class SessionUIState {
+    let compose = Compose()
+    var showTerminal = false
+    var expandedTools: Set<String> = []
+    var echoes: [SentEcho] = []
+    var scrollAnchorID: String?
+    var isNearBottom = true
+    var hasUnreadBelow = false
+    var hasSettledInitialScroll = false
+    var terminalLineRatio: Double = 1.0
+    var askStep: [String: Int] = [:]
+    var askPicked: [String: [Int: Set<Int>]] = [:]
+    var answeredPrompts: Set<String> = []
+
+    init(recordName: String) {
+        compose.key = "draft." + recordName
+    }
+}
 
 @MainActor
 final class MirrorStore: ObservableObject {
@@ -11,14 +77,43 @@ final class MirrorStore: ObservableObject {
     @Published var projectLists: [String: [ProjectRef]] = [:]   // one manifest slice per Mac
     var projects: [ProjectRef] { ProjectRef.merge(Array(projectLists.values)) }
     @Published var pendingJob = false
+    @Published var pendingJobText: String?
     @Published var pendingOpens: Set<String> = []   // paths we've asked the Mac to open
     @Published var iCloudAvailable = true
+    @Published var hasCompletedInitialSync = false
+    @Published var isSyncing = false
     @Published var lastSync: Date?
     @Published var syncError: String?               // last failure, nil once a sync succeeds
     @Published var offline = false
-    private let cloud = CloudSync(role: "ios")
+    @Published var pendingInputCount = 0
+
+    private static func sortedTabs(_ list: [MirroredTab]) -> [MirroredTab] {
+        list.sorted { $0.updatedAt != $1.updatedAt ? $0.updatedAt > $1.updatedAt : $0.order < $1.order }
+    }
+
+    init() {
+        if DemoData.enabled {
+            tabs = Self.sortedTabs(DemoData.tabs)
+            projectLists = ["demo": DemoData.projects]
+            lastSync = Date()
+            hasCompletedInitialSync = true
+        }
+    }
+
+    /// Lazy so Demo/Simulator launches never trap in `CKContainer(identifier:)` without entitlements.
+    private lazy var cloud = CloudSync(role: "ios")
     private var started = false
-    private var pendingInputs: [(tab: MirroredTab, text: String)] = []  // typed while offline; retried on refresh
+    private var pendingInputs: [(tab: MirroredTab, text: String)] = [] {
+        didSet { set(\.pendingInputCount, pendingInputs.count) }
+    }
+    private var sessionStates: [String: SessionUIState] = [:]
+
+    func uiState(for recordName: String) -> SessionUIState {
+        if let existing = sessionStates[recordName] { return existing }
+        let created = SessionUIState(recordName: recordName)
+        sessionStates[recordName] = created
+        return created
+    }
 
     // ─── Local cache: last mirrored state survives relaunch + works offline ───
 
@@ -38,7 +133,8 @@ final class MirrorStore: ObservableObject {
     private func loadCache() -> Bool {
         guard let d = try? Data(contentsOf: cacheURL),
               let c = try? JSONDecoder().decode(Cache.self, from: d) else { return false }
-        tabs = c.tabs; projectLists = c.projectLists; lastSync = c.lastSync
+        tabs = Self.sortedTabs(c.tabs)
+        projectLists = c.projectLists; lastSync = c.lastSync
         return true
     }
 
@@ -51,18 +147,20 @@ final class MirrorStore: ObservableObject {
         guard !started else { return }
         started = true
         if DemoData.enabled {
-            tabs = DemoData.tabs
+            tabs = Self.sortedTabs(DemoData.tabs)
             projectLists = ["demo": DemoData.projects]
             lastSync = Date()
+            hasCompletedInitialSync = true
             return
         }
-        // The zone-change token only makes sense relative to the state it was
-        // fetched into. No cache → fetch everything from scratch. (Before the
-        // cache existed the token outlived the in-memory tabs, so a relaunch
-        // only ever showed tabs that changed after the previous run.)
-        if !loadCache() { cloud.resetChangeToken() }
+        if !loadCache() {
+            cloud.resetChangeToken()
+        } else if !tabs.isEmpty {
+            hasCompletedInitialSync = true
+        }
         CloudSync.log("startup: cached tabs=\(tabs.count)")
         await refresh()
+        set(\.hasCompletedInitialSync, true)
     }
 
     /// User-visible "needs you" pushes, off unless asked for. The silent
@@ -71,6 +169,7 @@ final class MirrorStore: ObservableObject {
     var alertsOn: Bool { UserDefaults.standard.bool(forKey: Self.alertsKey) }
 
     func setAlerts(_ on: Bool) {
+        guard !DemoData.enabled else { return }
         Task {
             if on {
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
@@ -94,59 +193,59 @@ final class MirrorStore: ObservableObject {
             try await cloud.ensureZone()
             try await cloud.ensureDatabaseSubscription()
             if alertsOn { try await cloud.ensureAlertSubscription() }
-            else { try? await cloud.deleteAlertSubscription() } // clears one left from a previous run
-            try? await cloud.ensureSharedSubscription() // guests only need it once a share exists; cheap to keep
+            else { try? await cloud.deleteAlertSubscription() }
+            try? await cloud.ensureSharedSubscription()
             subsReady = true
         } catch {
             CloudSync.log("ios setup failed (will retry): \(error)")
         }
     }
 
-    /// One fetch at a time. Pushes arrive every ~1.5s while the Mac is busy;
-    /// each used to start its own zone fetch and the overlapping full fetches
-    /// on a fresh install never finished. A push during a fetch queues one more.
+    /// One fetch at a time. A push during a fetch queues one more.
     private var refreshing = false, refreshQueued = false, catchingUp = false
     private var refreshBegan = Date.distantPast, generation = 0, step = ""
     func refresh() async {
-        // A push can wake the app before any view exists. Fetching into the unloaded store
-        // then saved "only what changed since the token" over the cache, and the next open
-        // showed a list missing every session that had been idle — or an empty one.
         if !started { return await startup() }
-        guard !DemoData.enabled else { return }
+        guard !DemoData.enabled else {
+            lastSync = Date()
+            return
+        }
         if refreshing {
             guard refreshBegan.timeIntervalSinceNow < -45 else { refreshQueued = true; return }
-            // A CloudKit call that never returns (seen on the phone: locked mid-fetch, then
-            // reopened) held `refreshing` forever, and the list froze until the app was killed.
-            // ponytail: the abandoned call may still land late and re-apply an older delta and
-            // token; the next fetch re-delivers the current records, so it heals itself
             CloudSync.log("refresh stuck \(Int(-refreshBegan.timeIntervalSinceNow))s at \(step), starting over")
             generation += 1
         }
         let gen = generation
         refreshing = true
-        defer { if gen == generation { refreshing = false } }
-        repeat { refreshQueued = false; refreshBegan = Date(); await refreshOnce() } while gen == generation && refreshQueued && !catchingUp
+        set(\.isSyncing, true)
+        defer {
+            if gen == generation {
+                refreshing = false
+                set(\.isSyncing, false)
+            }
+        }
+        repeat {
+            refreshQueued = false
+            refreshBegan = Date()
+            await refreshOnce()
+        } while gen == generation && refreshQueued && !catchingUp
         guard gen == generation else { return }
-        // a long catch-up goes on a few seconds at a time on its own, not on the caller's time
-        // (a pull-to-refresh spinner, a push's completion handler) — and the poll asking again
-        // while it runs must not keep this caller looping until it ends
         if catchingUp { Task { await refresh() } }
     }
 
-    /// @Published announces every assignment, changed or not, and this runs every few
-    /// seconds: only a real change should redraw the screen.
+    /// `@Published` announces every assignment, changed or not: only real changes redraw.
     private func set<T: Equatable>(_ key: ReferenceWritableKeyPath<MirrorStore, T>, _ value: T) {
         if self[keyPath: key] != value { self[keyPath: key] = value }
     }
 
     private var liveQueried = Date.distantPast
     private func refreshOnce() async {
-        // offline, accountStatus can't be determined — still show the cache
         step = "accountStatus"
         let status = try? await cloud.container.accountStatus()
         set(\.iCloudAvailable, status != .noAccount && status != .restricted)
         guard iCloudAvailable else {
-            set(\.syncError, "not signed into iCloud")
+            set(\.syncError, "Sign in to iCloud in Settings")
+            set(\.hasCompletedInitialSync, true)
             return
         }
         step = "subscriptions"
@@ -157,17 +256,17 @@ final class MirrorStore: ObservableObject {
         var delta: ZoneDelta
         do { delta = try await cloud.fetchChanges() }
         catch {
-            set(\.offline, (error as? CKError).map { [.networkUnavailable, .networkFailure].contains($0.code) } ?? true)
-            set(\.syncError, offline ? "offline" : "\(error.localizedDescription)")
-            catchingUp = false // the poll picks it up again
+            let isNet = (error as? CKError).map { [.networkUnavailable, .networkFailure].contains($0.code) } ?? true
+            set(\.offline, isNet)
+            set(\.syncError, isNet ? "Offline" : error.localizedDescription)
+            catchingUp = false
+            set(\.hasCompletedInitialSync, true)
             return
         }
         set(\.offline, false)
-        set(\.syncError, delta.more ? "catching up…" : nil)
+        set(\.syncError, delta.more ? "Catching up…" : nil)
         catchingUp = delta.more
         if !delta.garbage.isEmpty { Task { try? await cloud.deleteRecords(delta.garbage) } }
-        // Catching up walks the zone's whole history before it reaches the live tabs: show them
-        // from a query meanwhile (everything on the first page, then what changed, every 8s).
         if delta.full || delta.more && liveQueried.timeIntervalSinceNow < -8 {
             liveQueried = Date()
             step = "queryLive"
@@ -175,29 +274,25 @@ final class MirrorStore: ObservableObject {
                 let (live, names) = try await cloud.queryLive(since: delta.full ? nil : tabs.filter { $0.share == nil }.map(\.updatedAt).max())
                 delta.tabs += live.tabs
                 delta.projects.merge(live.projects) { _, new in new }
-                // the query is the present; the catch-up's pages are the past
                 delta.deletedTabRecordNames = delta.deletedTabRecordNames.filter { !names.contains($0) }
                     + tabs.filter { $0.share == nil && !names.contains($0.id) }.map(\.id)
             } catch { CloudSync.log("live query failed: \(error)") }
         }
         step = "fetchShared"
-        // sessions other people invited us to (collaborative mode) ride along in the same list
         if !delta.more, let shared = try? await cloud.fetchSharedChanges() {
             delta.tabs += shared.tabs
             delta.deletedTabRecordNames += shared.deletedTabRecordNames
             delta.endedShares = shared.endedShares
         }
-        if lastSync.map({ $0.timeIntervalSinceNow < -30 }) ?? true { lastSync = Date() } // shown to the minute
-        // the poll finds nothing new most of the time: don't republish the list or rewrite the cache
+        if lastSync.map({ $0.timeIntervalSinceNow < -30 }) ?? true { lastSync = Date() }
+        set(\.hasCompletedInitialSync, true)
         guard delta.full || !delta.tabs.isEmpty || !delta.deletedTabRecordNames.isEmpty || !delta.endedShares.isEmpty
                 || !delta.projects.isEmpty || !delta.deletedProjectRecordNames.isEmpty else { return }
-        // A from-scratch fetch lists every tab that exists and no deletions: merging it onto
-        // the cache kept tabs the Mac closed long ago. Shared tabs come from their own fetch.
         var byId = Dictionary(uniqueKeysWithValues: tabs.filter { !delta.full || $0.share != nil }.map { ($0.id, $0) })
         for t in delta.tabs { byId[t.id] = t }
         for name in delta.deletedTabRecordNames { byId.removeValue(forKey: name) }
         for owner in delta.endedShares { byId = byId.filter { $0.value.share?.owner != owner } }
-        tabs = byId.values.sorted { ($0.share != nil ? 1 : 0, $0.order) < ($1.share != nil ? 1 : 0, $1.order) }
+        tabs = Self.sortedTabs(Array(byId.values))
         if delta.full { projectLists = [:] }
         for (name, refs) in delta.projects { projectLists[name] = refs }
         for name in delta.deletedProjectRecordNames { projectLists.removeValue(forKey: name) }
@@ -207,16 +302,13 @@ final class MirrorStore: ObservableObject {
         await syncBadge()
     }
 
-    /// Keystrokes go up immediately; if that fails (offline) they wait for the
-    /// next refresh. In-memory only — a relaunch drops them.
-    // ponytail: unpersisted queue, write it into the cache file if lost drafts become a complaint
+    /// Keystrokes go up immediately; if offline they queue and flush on next refresh.
     func send(_ text: String, to tab: MirroredTab) {
+        if DemoData.enabled { return }
         pendingInputs.append((tab, text))
         hurry?.cancel()
         hurry = Task {
             await flushPendingInputs()
-            // The answer is a Mac fetch, a typed line and a republish away, and the push for it
-            // is throttled: ask every second for a while instead of waiting out the 4s poll.
             for _ in 0..<6 {
                 try? await Task.sleep(for: .seconds(1))
                 if Task.isCancelled { return }
@@ -228,32 +320,37 @@ final class MirrorStore: ObservableObject {
 
     private var flushing = false
     private func flushPendingInputs() async {
-        guard !flushing else { return }   // send() and refresh() both flush; a second flusher re-sent the head and crashed on removeFirst
+        guard !flushing else { return }
         flushing = true
         defer { flushing = false }
         while let next = pendingInputs.first {
             do { try await cloud.sendInput(to: next.tab, text: next.text) }
-            catch { syncError = "send failed: \(error.localizedDescription)"; return }
+            catch { syncError = "Unable to send message: \(error.localizedDescription)"; return }
             pendingInputs.removeFirst()
         }
     }
 
-    /// Viewing a tab acknowledges its "waiting for you" flag — cleared locally
-    /// right away, and on the Mac via a Seen record.
+    /// Viewing a tab acknowledges its "waiting for you" flag immediately.
     func markSeen(_ tab: MirroredTab) {
         guard tab.attention else { return }
         if let i = tabs.firstIndex(where: { $0.id == tab.id }) { tabs[i].attention = false }
+        if DemoData.enabled { return }
         Task { await syncBadge() }
-        guard tab.share == nil else { return } // a guest's glance doesn't clear the host's flag
+        guard tab.share == nil else { return }
         Task { try? await cloud.sendSeen(tabId: tab.tabId) }
     }
 
-    /// Ask the Mac to close a tab. Removed locally right away; the Mac deleting
-    /// the Tab record makes it stick (or the next refresh brings it back if not).
+    /// Close a tab on the Mac (or leave a shared session). Removed optimistically right away.
     func closeTab(_ tab: MirroredTab) {
         tabs.removeAll { $0.id == tab.id }
-        UserDefaults.standard.removeObject(forKey: "draft." + tab.id) // its unsent text goes with it
-        if let zone = tab.share { Task { try? await cloud.leave(zone) }; saveCache(); return } // a shared tab: leave, don't close the host's
+        sessionStates.removeValue(forKey: tab.id)
+        UserDefaults.standard.removeObject(forKey: "draft." + tab.id)
+        if DemoData.enabled { return }
+        if let zone = tab.share {
+            Task { try? await cloud.leave(zone) }
+            saveCache()
+            return
+        }
         Task {
             try? await cloud.sendClose(tabId: tab.tabId)
             try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -261,57 +358,87 @@ final class MirrorStore: ObservableObject {
         }
     }
 
-    /// Post a dictated/typed request; the executor routes it to a project and
-    /// runs it in a job tab, which mirrors back here like any session.
+    /// Post a routed request to the Mac executor.
     func postJob(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         pendingJob = true
+        pendingJobText = t
+        if DemoData.enabled {
+            Task {
+                try? await Task.sleep(for: .milliseconds(900))
+                pendingJob = false
+                pendingJobText = nil
+            }
+            return
+        }
         Task {
             do { try await cloud.sendJob(t) }
-            catch { syncError = "request not sent: \(error.localizedDescription)"; pendingJob = false; return } // the text field is already cleared: say so
+            catch {
+                syncError = "Request could not be sent: \(error.localizedDescription)"
+                pendingJob = false
+                pendingJobText = nil
+                return
+            }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             await refresh()
             pendingJob = false
+            pendingJobText = nil
         }
     }
 
-    /// Someone invited us to their session: accept, then the next refresh lists it.
+    /// Accept a collaborative session share invitation.
     func accept(_ metadata: CKShare.Metadata) {
+        guard !DemoData.enabled else { return }
         Task {
-            do { try await cloud.accept(metadata) } catch { syncError = "join failed: \(error.localizedDescription)" }
+            do { try await cloud.accept(metadata) }
+            catch { syncError = "Unable to join shared session: \(error.localizedDescription)" }
             await refresh()
         }
     }
 
     /// Macs publishing a manifest slice — the run-on choices.
     var machines: [String] {
-        projectLists.keys.map { String($0.dropFirst("projects-".count)) }.filter { $0 != ProjectRef.whereMachine && $0 != "demo" }.sorted()
+        projectLists.keys
+            .map { String($0.dropFirst("projects-".count)) }
+            .filter { $0 != ProjectRef.whereMachine && $0 != "demo" }
+            .sorted()
     }
 
-    /// Where a project's jobs run (a machine, "cloud", nil = the executor): the
-    /// shared "projects-where" record, rewritten whole (last writer wins).
+    /// Where a project's jobs run (a machine, "cloud", nil = auto executor).
     func setRunOn(_ p: ProjectRef, _ tag: String?) {
         guard let remote = p.remote else { return }
         let key = "projects-" + ProjectRef.whereMachine
-        var t = ProjectRef.tags([projectLists[key] ?? []]); t[remote] = tag
+        var t = ProjectRef.tags([projectLists[key] ?? []])
+        t[remote] = tag
         let refs = ProjectRef.tagRefs(t)
         projectLists[key] = refs
+        if DemoData.enabled { return }
         Task { try? await cloud.saveProjects(refs, machine: ProjectRef.whereMachine) }
     }
 
-    /// Ask the Mac to open this project in a new tab (running claude).
-    /// The new tab mirrors back through the normal sync within a few seconds.
+    /// Ask the Mac to open this project in a new tab (Claude Code or Codex).
     func openProject(_ p: ProjectRef, agent: String = "claude") {
         pendingOpens.insert(p.path)
+        if DemoData.enabled {
+            Task {
+                try? await Task.sleep(for: .milliseconds(800))
+                pendingOpens.remove(p.path)
+            }
+            return
+        }
         Task {
             do { try await cloud.sendOpen(path: agent == "codex" ? "codex:" + p.path : p.path) }
-            catch { syncError = "open not sent: \(error.localizedDescription)"; pendingOpens.remove(p.path); return }
+            catch {
+                syncError = "Unable to open \(p.name): \(error.localizedDescription)"
+                pendingOpens.remove(p.path)
+                return
+            }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             await refresh()
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             await refresh()
-            pendingOpens.remove(p.path) // stop the spinner even if the Mac never answered
+            pendingOpens.remove(p.path)
         }
     }
 }

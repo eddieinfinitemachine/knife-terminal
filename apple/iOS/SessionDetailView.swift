@@ -7,29 +7,45 @@ import Speech
 struct SessionDetailView: View {
     let tabRecordName: String
     @EnvironmentObject var store: MirrorStore
+
+    var body: some View {
+        SessionDetailContent(tabRecordName: tabRecordName, uiState: store.uiState(for: tabRecordName))
+    }
+}
+
+private struct SessionDetailContent: View {
+    let tabRecordName: String
+    @Bindable var uiState: SessionUIState
+    @EnvironmentObject var store: MirrorStore
     @Environment(\.colorScheme) private var scheme
-    private var theme: TermTheme { .current(scheme) }
-    @State private var compose = Compose()
-    @State private var showTerminal = false
-    @State private var verticalBar = false // the Duo cover screen's trailing bar is there
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var hSize
+    private var palette: KnifePalette { .resolve(scheme, contrast: contrast) }
+
     @State private var showUsage = false
-    @State private var expandedTools: Set<String> = []
-    @AppStorage("knife.mirrorSize") private var mirrorSize: Double = 12
-    /// Wrapped to the phone, or the Mac's screen at its real width — pan and
-    /// pinch instead of reflowing, so nothing is squeezed out of the picture.
-    @AppStorage("knife.mirrorWrap") private var mirrorWrap = true
+    @State private var showFind = false
+    @State private var findQuery = ""
+    @State private var findHitIndex = 0
+    @State private var terminalMatchCount = 0
+    @State private var terminalNearBottom = true
+    @State private var terminalScrollToken = 0
+    @State private var pinchBadgeSize: Int?
+    @State private var hideTerminalPrompt = false
+
+    @AppStorage("knife.mirrorSize") private var mirrorSize: Double = 13
+    @AppStorage("knife.mirrorLayout") private var mirrorLayoutRaw: String = TerminalLayoutMode.readable.rawValue
+
+    private var mirrorLayout: TerminalLayoutMode {
+        get { TerminalLayoutMode(rawValue: mirrorLayoutRaw) ?? .readable }
+        nonmutating set { mirrorLayoutRaw = newValue.rawValue }
+    }
 
     private var tab: MirroredTab? { store.tabs.first { $0.id == tabRecordName } }
     private var messages: [ChatMessage] { tab.flatMap { ChatTranscript.decode($0.chat) } ?? [] }
-    /// Sent, not yet back from the Mac (seconds, over CloudKit): shown greyed at once.
-    private struct Echo { var text: String; var sent = Date(); var after: String?; var stamp: Date }
-    @State private var echoes: [Echo] = []
-    /// The echoes still waiting. One is dropped once the mirror carries its text — in the
-    /// transcript after the message that was last when it was sent ("yes" twice is two messages;
-    /// matching any recent one hid the second), or on a screen newer than the one it was sent
-    /// from — or after 30s (e.g. a prompt answer, which nothing echoes).
-    private func pending(_ tab: MirroredTab, _ msgs: [ChatMessage], terminal: Bool) -> [Echo] {
-        let live = echoes.filter { $0.sent.timeIntervalSinceNow > -30 }
+
+    private func pendingEchoes(_ tab: MirroredTab, _ msgs: [ChatMessage], terminal: Bool) -> [SentEcho] {
+        let live = uiState.echoes.filter { $0.sent.timeIntervalSinceNow > -30 }
         guard !live.isEmpty else { return [] }
         if terminal {
             let screen = StyledScreen.decode(tab.styled)?.lines.map { $0.map(\.t).joined() }.joined(separator: "\n") ?? ""
@@ -41,458 +57,1092 @@ struct SessionDetailView: View {
         }
     }
 
-    @ViewBuilder private func toolbarButtons(_ tab: MirroredTab, hasChat: Bool) -> some View {
-        if tab.working {
-            PulseDot(color: theme.accent.color)
-        } else if tab.attention {
-            Circle().fill(theme.attention.color).frame(width: 7, height: 7)
-        }
-        if hasChat {
-            Button { showTerminal.toggle() } label: {
-                Image(systemName: showTerminal ? "text.bubble" : "apple.terminal").font(.system(size: 13))
-            }
-        }
-        if showTerminal || !hasChat {
-            Menu {
-                Picker("layout", selection: $mirrorWrap) {
-                    Text("wrap to phone").tag(true)
-                    Text("actual size — pinch + pan").tag(false)
-                }
-                Picker("text size", selection: $mirrorSize) {
-                    Text("small").tag(9.0)
-                    Text("medium").tag(12.0)
-                    Text("large").tag(15.0)
-                }
-            } label: {
-                Image(systemName: "textformat.size").font(.system(size: 13))
-            }
-        }
-        Button { showUsage = true } label: {
-            Image(systemName: "gauge.with.needle").font(.system(size: 13))
-        }
-        Button { Task { await store.refresh() } } label: { Text("sync").font(ui(13)) }
-    }
-
-    var body: some View {
-        let msgs = messages // decoded once per redraw
-        return Group {
-            if let tab {
-                if showTerminal || msgs.isEmpty {
-                    terminalView(tab, msgs)
-                } else {
-                    chatView(tab, msgs)
-                }
-            } else {
-                Text("session closed on the Mac").font(ui(14)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .navigationTitle(tab.map { "\($0.emoji) \($0.title)" } ?? "")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.background.color, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .onAppear {
-            compose.key = "draft." + tabRecordName
-            if let tab { store.markSeen(tab) }
-            if DemoData.enabled {
-                if DemoData.showTerminal { showTerminal = true }
-                if DemoData.showUsage { showUsage = true }
-            }
-        }
-        .onChange(of: tab?.attention ?? false) { _, waiting in
-            if waiting, let tab { store.markSeen(tab) } // arrived while already viewing
-        }
-        .toolbar {
-            if let tab {
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 0) {
-                        Text("\(tab.emoji) \(tab.title)").font(ui(14, bold: true))
-                            .lineLimit(1).truncationMode(.middle)
-                        if let folder = tab.cwd.map({ ($0 as NSString).lastPathComponent }), !folder.isEmpty {
-                            Text(folder).font(ui(10)).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                }
-                // iPhone Duo cover screen: separate items, so each one moves into the vertical bar
-                // down the trailing edge. Elsewhere one tight HStack — separate items sit ~60pt
-                // wider in the top bar and truncate the title.
-                if verticalBar {
-                    ToolbarItemGroup(placement: .topBarTrailing) { toolbarButtons(tab, hasChat: !msgs.isEmpty) }
-                        .inVerticalBar()
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        HStack(spacing: 10) { toolbarButtons(tab, hasChat: !msgs.isEmpty) }
-                    }
-                }
-            }
-        }
-        .background(VerticalBarProbe(present: $verticalBar))
-        .sheet(isPresented: $showUsage) { usageSheet }
-        // a buzz when Claude is done, another when it stops to ask
-        .sensoryFeedback(.success, trigger: tab?.working ?? false) { was, now in was && !now }
-        .sensoryFeedback(.warning, trigger: tab?.attention ?? false) { was, now in !was && now }
-    }
-
-    // ─── Usage limits (parsed out of the mirrored statusline bars) ───
-
-    private var usageBars: [UsageBar] {
-        tab.map { UsageBar.parse($0.styled) } ?? []
-    }
-
-    private var usageSheet: some View {
-        let bars = usageBars
-        return VStack(alignment: .leading, spacing: 18) {
-            Text("usage").font(ui(15, bold: true))
-            if bars.isEmpty {
-                Text("no usage bars on screen right now")
-                    .font(ui(13)).foregroundStyle(.secondary)
-            } else {
-                ForEach(bars) { bar in usageRow(bar) }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .presentationDetents([.height(CGFloat(90 + max(1, bars.count) * 58))])
-        .presentationDragIndicator(.visible)
-    }
-
-    private func usageRow(_ bar: UsageBar) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(bar.title).font(ui(13))
-                Spacer()
-                if let reset = bar.reset {
-                    Text("resets in \(reset)").font(ui(12)).foregroundStyle(.secondary)
-                }
-            }
-            HStack(spacing: 8) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                    .frame(height: 8)
-                    .overlay(alignment: .leading) {
-                        GeometryReader { g in
-                            Capsule()
-                                .fill(bar.pct >= 90 ? theme.attention.color : theme.accent.color)
-                                .frame(width: max(8, g.size.width * CGFloat(bar.pct) / 100))
-                        }
-                    }
-                Text("\(bar.pct)%").font(ui(13, bold: true))
-                    .frame(width: 40, alignment: .trailing)
-            }
-        }
-    }
-
-    // ─── Chat rendering of the Claude session (transcript from the Mac) ───
-
-    private func chatView(_ tab: MirroredTab, _ msgs: [ChatMessage]) -> some View {
-        let shown = msgs + pending(tab, msgs, terminal: false).map {
-            ChatMessage(id: "echo-\($0.sent.timeIntervalSince1970)", kind: .user, text: $0.text, detail: "sending")
-        }
-        return VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    // Not lazy: a lazy stack anchored to the bottom loses its place when rows
-                    // change height under it (a reply re-flowing, a tool row opening) and the
-                    // page goes blank. The Mac sends at most 50 messages
-                    // (TranscriptReader.chatData), so drawing them all is cheap.
-                    VStack(alignment: .leading, spacing: 14) {
-                        ForEach(shown) { m in messageRow(m) }
-                        if let p = screenPrompt(tab) { promptCard(p, tab) }
-                        if tab.working { workingRow }
-                        Color.clear.frame(height: 1).id("chat-bottom")
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 12)
-                }
-                .background(theme.background.color)
-                .scrollDismissesKeyboard(.interactively)
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: shown.last?.id ?? "") { // next runloop: the new row is laid out by then
-                    DispatchQueue.main.async {
-                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("chat-bottom", anchor: .bottom) }
-                    }
-                }
-                .onChange(of: compose.focused) { _, focused in
-                    if focused { proxy.scrollTo("chat-bottom", anchor: .bottom) }
-                }
-            }
-            ComposerBar(tab: tab, chat: true, model: msgs.last { $0.model != nil }?.model, c: compose) { sent($0, tab, msgs) }
-        }
-    }
-
-    @ViewBuilder
-    private func messageRow(_ m: ChatMessage) -> some View {
-        switch m.kind {
-        case .user:
-            // detail "sending" (local echo) / "queued" (waiting on Claude's turn): greyed, tagged
-            HStack {
-                Spacer(minLength: 48)
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(m.text)
-                        .font(ui(15))
-                        .foregroundStyle(m.detail == nil ? .primary : .secondary)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 16).fill(theme.accent.color.opacity(m.detail == nil ? 0.22 : 0.1)))
-                        .textSelection(.enabled)
-                    if let d = m.detail { Text(d).font(ui(11)).foregroundStyle(.tertiary) }
-                }
-            }
-        case .assistant:
-            Text(markdown(m.text))
-                .font(ui(15))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-        case .tool:
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).padding(.top, 3)
-                    Text(m.text).font(mono(12))
-                        .lineLimit(expandedTools.contains(m.id) ? nil : 2)  // tap for the rest
-                        .textSelection(.enabled)
-                }
-                if let d = m.detail, expandedTools.contains(m.id) { // the full input rides along when opened
-                    Text(d).font(mono(11)).padding(.leading, 15).textSelection(.enabled)
-                }
-            }
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if expandedTools.contains(m.id) { expandedTools.remove(m.id) } else { expandedTools.insert(m.id) }
-            }
-        }
-    }
-
-    /// A numbered menu on the mirrored screen — a permission prompt, or a question's picker —
-    /// answered from chat: a digit picks (Claude Code 2.1.278).
     private func screenPrompt(_ tab: MirroredTab) -> ScreenPrompt? {
         guard let screen = StyledScreen.decode(tab.styled) else { return nil }
         return ScreenPrompt.parse(screen.lines.map { $0.map(\.t).joined() }.joined(separator: "\n"))
     }
 
-    private func promptCard(_ p: ScreenPrompt, _ tab: MirroredTab) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let t = p.title { Text(t).font(ui(13, bold: true)).foregroundStyle(theme.attention.color) }
-            ForEach(p.body, id: \.self) { Text($0).font(ui(14)) }
-            ForEach(p.options.indices, id: \.self) { i in
-                Button { store.send("\(i + 1)", to: tab) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(i + 1)").font(ui(14, bold: true))
-                        Text(p.options[i]).font(ui(14)).multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
+    private func liveAskId(in msgs: [ChatMessage]) -> String? {
+        msgs.last { $0.ask != nil }.flatMap { $0.answers == nil ? $0.id : nil }
+    }
+
+    private var usageBars: [UsageBar] {
+        tab.map { UsageBar.parse($0.styled) } ?? []
+    }
+
+    private var peakUsagePct: Int? {
+        usageBars.map(\.pct).max()
+    }
+
+    private func chatMatches(in msgs: [ChatMessage]) -> [String] {
+        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        return msgs.filter {
+            $0.text.localizedCaseInsensitiveContains(q)
+                || ($0.detail?.localizedCaseInsensitiveContains(q) ?? false)
+        }.map(\.id)
+    }
+
+    var body: some View {
+        let msgs = messages
+        let hasChat = !msgs.isEmpty
+        let showingTerminal = uiState.showTerminal || !hasChat
+        let latestAssistant = msgs.last(where: { $0.kind == .assistant && $0.ask == nil })?.text
+
+        Group {
+            if let tab {
+                if showingTerminal {
+                    terminalView(tab, msgs)
+                } else {
+                    chatView(tab, msgs)
+                }
+            } else {
+                closedSessionView
+            }
+        }
+        .background(palette.canvas.ignoresSafeArea())
+        .navigationTitle(tab.map(\.title) ?? "Session")
+        .navigationBarTitleDisplayMode(.inline)
+        .duoPrefersToolbarItems()
+        .onAppear {
+            if let tab { store.markSeen(tab) }
+            if DemoData.enabled {
+                if DemoData.showTerminal { uiState.showTerminal = true }
+                if DemoData.showUsage { showUsage = true }
+            }
+        }
+        .onChange(of: tab?.attention ?? false) { _, waiting in
+            if waiting, let tab { store.markSeen(tab) }
+        }
+        .onChange(of: findQuery) { _, _ in
+            findHitIndex = 0
+        }
+        .toolbar {
+            if let tab {
+                ToolbarItem(placement: .principal) {
+                    titleHeader(for: tab)
+                }
+
+                // Keep top-trailing bar to max 2 controls so the session title ALWAYS stays legible:
+                // - Sessions with chat: [Chat/Terminal toggle | Overflow]
+                // - Terminal-only sessions (agy / shell): [Display Options | Overflow]
+                if hasChat {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            uiState.showTerminal.toggle()
+                        } label: {
+                            Label(
+                                uiState.showTerminal ? "Show Chat" : "Show Terminal",
+                                systemImage: uiState.showTerminal ? "bubble.left.and.text.bubble.right" : "apple.terminal"
+                            )
+                        }
+                        .accessibilityHint("Switches between conversation view and terminal mirror")
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(theme.accent.color.opacity(0.18)))
+                    .inVerticalBar()
+                    .duoPriority(.high)
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        displayOptionsMenu
+                    }
+                    .inVerticalBar()
+                    .duoPriority(.high)
                 }
-                .buttonStyle(.plain)
-            }
-            if p.multiSelect {
-                Button { store.send(ScreenPrompt.multiSelectSubmit, to: tab) } label: {
-                    Text("submit ›").font(mono(12, bold: true))
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 10).stroke(knifeAccent, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
+
+                secondaryToolbar(tab: tab, hasChat: hasChat, showingTerminal: showingTerminal, latestAssistant: latestAssistant)
             }
         }
-        .padding(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.attention.color, lineWidth: 1))
+        .sheet(isPresented: $showUsage) {
+            UsageLimitsSheet(bars: usageBars, palette: palette)
+        }
+        .sensoryFeedback(.success, trigger: tab?.working ?? false) { was, now in was && !now }
+        .sensoryFeedback(.warning, trigger: tab?.attention ?? false) { was, now in !was && now }
     }
 
-    private var workingRow: some View {
+    private var displayOptionsMenu: some View {
+        Menu {
+            Picker("Layout", selection: Binding(get: { mirrorLayout }, set: { mirrorLayout = $0 })) {
+                ForEach(TerminalLayoutMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                }
+            }
+            if mirrorLayout != .fitWidth {
+                Picker("Text Size", selection: $mirrorSize) {
+                    Text("Small (10 pt)").tag(10.0)
+                    Text("Medium (13 pt)").tag(13.0)
+                    Text("Large (16 pt)").tag(16.0)
+                }
+            }
+        } label: {
+            Label("Display Options", systemImage: "textformat.size")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private func secondaryToolbar(tab: MirroredTab, hasChat: Bool, showingTerminal: Bool, latestAssistant: String?) -> some ToolbarContent {
+        let usageLabel = peakUsagePct.map { "Usage Limits (\($0)%)" } ?? "Usage Limits"
+
+        if #available(iOS 27.0, *) {
+            ToolbarOverflowMenu {
+                Button {
+                    showFind.toggle()
+                    if !showFind { findQuery = "" }
+                } label: {
+                    Label(showFind ? "Hide Find" : "Find in Session", systemImage: "magnifyingglass")
+                }
+
+                if showingTerminal && hasChat {
+                    displayOptionsMenu
+                }
+
+                Button { showUsage = true } label: {
+                    Label(usageLabel, systemImage: "gauge.with.needle")
+                }
+
+                if showingTerminal {
+                    Button { copyTerminalScreen(tab) } label: {
+                        Label("Copy Screen Text", systemImage: "doc.on.doc")
+                    }
+                } else if let reply = latestAssistant {
+                    Button {
+                        UIPasteboard.general.string = reply
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } label: {
+                        Label("Copy Latest Reply", systemImage: "doc.on.doc")
+                    }
+                }
+
+                Button { Task { await store.refresh() } } label: {
+                    Label("Sync Now", systemImage: "arrow.clockwise")
+                }
+
+                if tab.working {
+                    Divider()
+                    Button(role: .destructive) { stopAgent(tab) } label: {
+                        Label("Stop Agent", systemImage: "stop.circle")
+                    }
+                }
+            }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        showFind.toggle()
+                        if !showFind { findQuery = "" }
+                    } label: {
+                        Label(showFind ? "Hide Find" : "Find in Session", systemImage: "magnifyingglass")
+                    }
+
+                    if showingTerminal && hasChat {
+                        displayOptionsMenu
+                    }
+
+                    Button { showUsage = true } label: {
+                        Label(usageLabel, systemImage: "gauge.with.needle")
+                    }
+
+                    if showingTerminal {
+                        Button { copyTerminalScreen(tab) } label: {
+                            Label("Copy Screen Text", systemImage: "doc.on.doc")
+                        }
+                    } else if let reply = latestAssistant {
+                        Button {
+                            UIPasteboard.general.string = reply
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        } label: {
+                            Label("Copy Latest Reply", systemImage: "doc.on.doc")
+                        }
+                    }
+
+                    Button { Task { await store.refresh() } } label: {
+                        Label("Sync Now", systemImage: "arrow.clockwise")
+                    }
+
+                    if tab.working {
+                        Divider()
+                        Button(role: .destructive) { stopAgent(tab) } label: {
+                            Label("Stop Agent", systemImage: "stop.circle")
+                        }
+                    }
+                } label: {
+                    Label("More Actions", systemImage: "ellipsis.circle")
+                }
+            }
+            .inVerticalBar()
+            .duoPriority(.automatic)
+        }
+    }
+
+    private func copyTerminalScreen(_ tab: MirroredTab) {
+        guard let screen = StyledScreen.decode(tab.styled) else { return }
+        UIPasteboard.general.string = TerminalScreenFormatter.plainText(screen)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func titleHeader(for tab: MirroredTab) -> some View {
+        let folder = tab.cwd.map { ($0 as NSString).lastPathComponent }
+        return VStack(spacing: 1) {
+            HStack(spacing: 5) {
+                if tab.attention {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.attention)
+                        .accessibilityLabel("Needs input")
+                } else if tab.working {
+                    KnifePulseDot(color: palette.working, size: 7, pulsing: true)
+                        .accessibilityLabel("Working")
+                }
+                Text(tab.title)
+                    .font(ui(15, bold: true, relativeTo: .headline))
+                    .foregroundStyle(palette.inkStrong)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            if let folder, !folder.isEmpty {
+                Text(folder)
+                    .font(ui(11, relativeTo: .caption2))
+                    .foregroundStyle(palette.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(titleAccessibilityLabel(tab: tab, folder: folder))
+    }
+
+    private func titleAccessibilityLabel(tab: MirroredTab, folder: String?) -> String {
+        var parts = [tab.title]
+        if let folder, !folder.isEmpty { parts.append("in \(folder)") }
+        if tab.attention { parts.append("needs input") }
+        else if tab.working { parts.append("working") }
+        return parts.joined(separator: ", ")
+    }
+
+    private var closedSessionView: some View {
+        ContentUnavailableView {
+            Label("Session Closed", systemImage: "terminal")
+                .font(ui(19, bold: true, relativeTo: .title3))
+                .foregroundStyle(palette.inkStrong)
+        } description: {
+            Text("This session was closed on your Mac. Pick another active session or reopen its project from the list.")
+                .font(ui(15, relativeTo: .body))
+                .foregroundStyle(palette.inkSecondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // ─── Chat View (Rich Markdown + Tool Ledger + Smart Scroll Anchoring + Find) ───
+
+    private func chatView(_ tab: MirroredTab, _ msgs: [ChatMessage]) -> some View {
+        let echoes = pendingEchoes(tab, msgs, terminal: false)
+        let activeTool = tab.working ? msgs.last.flatMap { $0.kind == .tool ? $0 : nil } : nil
+        let timelineMsgs = activeTool != nil ? Array(msgs.dropLast()) : msgs
+        let items = ChatTimelineBuilder.build(messages: timelineMsgs, echoes: echoes)
+        let activeAskId = liveAskId(in: msgs)
+        let prompt = activeAskId == nil ? screenPrompt(tab) : nil
+        let model = msgs.last { $0.model != nil }?.model
+        let hits = showFind ? chatMatches(in: timelineMsgs) : []
+        let safeHitIndex = hits.isEmpty ? 0 : ((findHitIndex % hits.count) + hits.count) % hits.count
+        let activeHitID = hits.isEmpty ? nil : hits[safeHitIndex]
+
+        return ScrollViewReader { proxy in
+            ZStack(alignment: .bottom) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if store.offline || store.pendingInputCount > 0 {
+                            inlineConnectionStrip
+                        }
+
+                        ForEach(items) { item in
+                            let isHit = itemMatches(item, hitID: activeHitID)
+                            timelineItemView(item, tab: tab, activeAskId: activeAskId)
+                                .padding(isHit ? 6 : 0)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(isHit ? palette.attentionFill : Color.clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .stroke(isHit ? palette.attention : Color.clear, lineWidth: 1.5)
+                                )
+                                .id(item.id)
+                                .trackVisibleAnchor(id: item.id, uiState: uiState)
+                        }
+
+                        if let prompt {
+                            let key = promptKey(prompt)
+                            PermissionPromptCard(
+                                prompt: prompt,
+                                answered: uiState.answeredPrompts.contains(key),
+                                palette: palette,
+                                onPick: { idx in
+                                    uiState.answeredPrompts.insert(key)
+                                    store.send("\(idx + 1)", to: tab)
+                                },
+                                onMultiSubmit: {
+                                    uiState.answeredPrompts.insert(key)
+                                    store.send(ScreenPrompt.multiSelectSubmit, to: tab)
+                                }
+                            )
+                            .id("prompt-card")
+                        }
+
+                        if tab.working {
+                            LiveWorkingBar(activeTool: activeTool, palette: palette) {
+                                stopAgent(tab)
+                            }
+                            .id("working-bar")
+                        }
+
+                        Color.clear
+                            .frame(height: 4)
+                            .id("chat-bottom")
+                            .onAppear {
+                                uiState.isNearBottom = true
+                                uiState.hasUnreadBelow = false
+                            }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: KnifeMetrics.readableMaxWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                }
+                .knifeScrollEdgeEffect()
+                .scrollDismissesKeyboard(.interactively)
+                .defaultScrollAnchor(.bottom)
+                .trackBottomAnchor(uiState: uiState)
+                .onAppear {
+                    restoreChatAnchor(proxy: proxy)
+                }
+                .onChange(of: hSize) { _, _ in
+                    DispatchQueue.main.async {
+                        restoreChatAnchor(proxy: proxy)
+                    }
+                }
+                .onChange(of: items.last?.id ?? "") { _, _ in
+                    if activeHitID == nil { handleIncomingOutput(proxy: proxy) }
+                }
+                .onChange(of: prompt?.title ?? "") { _, newTitle in
+                    if !newTitle.isEmpty && activeHitID == nil { handleIncomingOutput(proxy: proxy) }
+                }
+                .onChange(of: activeHitID) { _, hitID in
+                    guard let hitID else { return }
+                    revealToolRunIfNeeded(for: hitID, in: items)
+                    let targetID = scrollTargetID(for: hitID, in: items)
+                    DispatchQueue.main.async {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                            proxy.scrollTo(targetID, anchor: .center)
+                        }
+                    }
+                }
+                .onChange(of: uiState.compose.focused) { _, focused in
+                    if focused && uiState.isNearBottom {
+                        scrollToBottom(proxy: proxy, animated: !reduceMotion)
+                    }
+                }
+
+                if uiState.hasSettledInitialScroll && !uiState.isNearBottom {
+                    jumpToLatestButton(hasUnread: uiState.hasUnreadBelow) {
+                        uiState.hasUnreadBelow = false
+                        uiState.isNearBottom = true
+                        scrollToBottom(proxy: proxy, animated: !reduceMotion)
+                    }
+                    .padding(.bottom, 10)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: uiState.isNearBottom)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if showFind {
+                    SessionFindBar(
+                        query: $findQuery,
+                        matchCount: hits.count,
+                        activeIndex: safeHitIndex,
+                        palette: palette,
+                        onStep: { delta in
+                            guard !hits.isEmpty else { return }
+                            findHitIndex = (safeHitIndex + delta + hits.count) % hits.count
+                        },
+                        onClose: {
+                            showFind = false
+                            findQuery = ""
+                        }
+                    )
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ComposerBar(
+                    tab: tab,
+                    chat: true,
+                    model: model,
+                    compose: uiState.compose,
+                    palette: palette
+                ) { text in
+                    recordSent(text, tab: tab, msgs: msgs)
+                    uiState.isNearBottom = true
+                    uiState.hasUnreadBelow = false
+                    DispatchQueue.main.async {
+                        scrollToBottom(proxy: proxy, animated: !reduceMotion)
+                    }
+                }
+            }
+        }
+    }
+
+    private func itemMatches(_ item: ChatTimelineItem, hitID: String?) -> Bool {
+        guard let hitID else { return false }
+        switch item {
+        case .message(let m): return m.id == hitID
+        case .toolRun(_, let steps): return steps.contains { $0.id == hitID }
+        }
+    }
+
+    private func revealToolRunIfNeeded(for hitID: String, in items: [ChatTimelineItem]) {
+        for item in items {
+            if case .toolRun(let runID, let steps) = item, steps.contains(where: { $0.id == hitID }) {
+                uiState.expandedTools.insert(runID)
+                uiState.expandedTools.insert(hitID)
+            }
+        }
+    }
+
+    private func scrollTargetID(for hitID: String, in items: [ChatTimelineItem]) -> String {
+        for item in items {
+            if case .toolRun(_, let steps) = item, steps.contains(where: { $0.id == hitID }) {
+                return item.id
+            }
+        }
+        return hitID
+    }
+
+    @ViewBuilder
+    private func timelineItemView(_ item: ChatTimelineItem, tab: MirroredTab, activeAskId: String?) -> some View {
+        switch item {
+        case .toolRun(let runID, let steps):
+            ToolRunView(runID: runID, steps: steps, expanded: $uiState.expandedTools, palette: palette)
+
+        case .message(let msg):
+            switch msg.kind {
+            case .user:
+                UserMessageBubble(message: msg, palette: palette)
+            case .assistant:
+                if let questions = msg.ask, !questions.isEmpty {
+                    AskQuestionCard(
+                        message: msg,
+                        questions: questions,
+                        isLive: msg.id == activeAskId,
+                        palette: palette,
+                        step: Binding(
+                            get: { uiState.askStep[msg.id] ?? 0 },
+                            set: { uiState.askStep[msg.id] = $0 }
+                        ),
+                        picked: Binding(
+                            get: { uiState.askPicked[msg.id] ?? [:] },
+                            set: { uiState.askPicked[msg.id] = $0 }
+                        ),
+                        sendKeys: { seqs in sendKeySequence(seqs, to: tab) }
+                    )
+                } else {
+                    AssistantMessageView(text: msg.text, palette: palette)
+                }
+            case .tool:
+                ToolStepRow(step: msg, expanded: $uiState.expandedTools, palette: palette)
+            }
+        }
+    }
+
+    private func jumpToLatestButton(hasUnread: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 12, weight: .bold))
+                Text(hasUnread ? "New Output" : "Jump to Latest")
+                    .font(ui(13, bold: true, relativeTo: .footnote))
+            }
+            .foregroundStyle(hasUnread ? palette.canvas : palette.inkStrong)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 38)
+            .background(
+                Capsule()
+                    .fill(hasUnread ? palette.accent : palette.surfaceRaised)
+            )
+            .overlay(
+                Capsule()
+                    .stroke(palette.hairline, lineWidth: hasUnread ? 0 : 1)
+            )
+            .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.12), radius: 10, y: 4)
+        }
+        .buttonStyle(KnifePressButtonStyle())
+        .accessibilityLabel(hasUnread ? "Jump to new output at bottom" : "Jump to latest")
+    }
+
+    private var inlineConnectionStrip: some View {
         HStack(spacing: 8) {
-            PulseDot(color: theme.accent.color)
-            Text("working…").font(ui(13)).foregroundStyle(.secondary)
+            Image(systemName: store.offline ? "wifi.slash" : "clock.arrow.circlepath")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.attention)
+            Text(connectionMessage)
+                .font(ui(13, relativeTo: .footnote))
+                .foregroundStyle(palette.ink)
+            Spacer(minLength: 4)
+            Button("Retry") {
+                Task { await store.refresh() }
+            }
+            .font(ui(13, bold: true, relativeTo: .footnote))
+            .foregroundStyle(palette.accent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.attentionFill)
+        )
+    }
+
+    private var connectionMessage: String {
+        if store.offline && store.pendingInputCount > 0 {
+            let n = store.pendingInputCount
+            return "Offline — \(n) \(n == 1 ? "message" : "messages") queued"
+        }
+        if store.offline { return "Offline — showing cached session" }
+        let n = store.pendingInputCount
+        return "Sending \(n) queued \(n == 1 ? "message" : "messages")…"
+    }
+
+    private func restoreChatAnchor(proxy: ScrollViewProxy) {
+        if uiState.hasSettledInitialScroll && !uiState.isNearBottom, let anchor = uiState.scrollAnchorID {
+            proxy.scrollTo(anchor, anchor: .center)
+        } else {
+            uiState.isNearBottom = true
+            uiState.hasUnreadBelow = false
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(60))
+                proxy.scrollTo("chat-bottom", anchor: .bottom)
+                try? await Task.sleep(for: .milliseconds(160))
+                uiState.hasSettledInitialScroll = true
+            }
         }
     }
 
-    private func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    private func handleIncomingOutput(proxy: ScrollViewProxy) {
+        if uiState.isNearBottom {
+            DispatchQueue.main.async {
+                scrollToBottom(proxy: proxy, animated: !reduceMotion)
+            }
+        } else {
+            uiState.hasUnreadBelow = true
+        }
     }
 
-    // ─── Raw terminal mirror (fallback, and one tap away for TUI moments) ───
+    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        if animated {
+            withAnimation(.easeOut(duration: 0.18)) {
+                proxy.scrollTo("chat-bottom", anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo("chat-bottom", anchor: .bottom)
+        }
+    }
+
+    private func promptKey(_ p: ScreenPrompt) -> String {
+        (p.title ?? "") + "|" + p.options.joined(separator: "|")
+    }
+
+    private func stopAgent(_ tab: MirroredTab) {
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        store.send("\u{1b}", to: tab)
+    }
+
+    private func sendKeySequence(_ seqs: [String], to tab: MirroredTab) {
+        for (i, key) in seqs.enumerated() {
+            if i == 0 {
+                store.send(key, to: tab)
+            } else {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150 * i))
+                    store.send(key, to: tab)
+                }
+            }
+        }
+    }
+
+    // ─── Upgraded Terminal Mirror View (Readable Reflow + Fit Width + Prompt Card + Find) ───
 
     private func terminalView(_ tab: MirroredTab, _ msgs: [ChatMessage]) -> some View {
-        // The mirror ignores the keyboard: opening it covers the mirrored
-        // terminal's own footer (input box + progress bars) instead of
-        // squeezing the view; the bar floats above the keyboard.
-        ZStack(alignment: .bottom) {
-            MirrorTextView(styled: tab.styled, dark: scheme == .dark,
-                           size: CGFloat(mirrorSize), wrap: mirrorWrap)
-                .ignoresSafeArea(.keyboard)
-            VStack(spacing: 0) {
-                // the screen can't show what was just sent until the Mac has typed it and republished
-                ForEach(pending(tab, msgs, terminal: true), id: \.sent) { e in
-                    HStack(spacing: 8) {
-                        Text(e.text).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Text("sending")
-                    }
-                    .font(mono(11)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 12).padding(.top, 8)
-                    .background(.bar)
+        let pending = pendingEchoes(tab, msgs, terminal: true)
+        let prompt = screenPrompt(tab)
+        let model = msgs.last { $0.model != nil }?.model
+        let safeTermHit = terminalMatchCount > 0 ? ((findHitIndex % terminalMatchCount) + terminalMatchCount) % terminalMatchCount : 0
+
+        return ZStack(alignment: .bottom) {
+            MirrorTextView(
+                styled: tab.styled,
+                macCols: tab.cols,
+                dark: scheme == .dark,
+                size: CGFloat(mirrorSize),
+                mode: mirrorLayout,
+                searchQuery: showFind ? findQuery : "",
+                activeHitIndex: safeTermHit,
+                scrollToBottomToken: terminalScrollToken,
+                lineRatio: $uiState.terminalLineRatio,
+                isNearBottom: $terminalNearBottom,
+                matchCount: $terminalMatchCount
+            ) { newSize in
+                pinchBadgeSize = Int(round(newSize))
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(900))
+                    if pinchBadgeSize == Int(round(newSize)) { pinchBadgeSize = nil }
                 }
-                // its Submit row has no digit to type
-                ComposerBar(tab: tab, chat: false, multiSelect: screenPrompt(tab)?.multiSelect == true,
-                            model: msgs.last { $0.model != nil }?.model, c: compose) { sent($0, tab, msgs) }
+            }
+
+            if !terminalNearBottom {
+                jumpToLatestButton(hasUnread: false) {
+                    terminalScrollToken += 1
+                    terminalNearBottom = true
+                }
+                .padding(.bottom, 10)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+            }
+
+            if let pt = pinchBadgeSize {
+                Text("\(pt) pt")
+                    .font(mono(13, bold: true, relativeTo: .footnote))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.inkStrong)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(palette.surfaceRaised))
+                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 12)
+                    .allowsHitTesting(false)
             }
         }
-    }
-
-    private func sent(_ text: String, _ tab: MirroredTab, _ msgs: [ChatMessage]) {
-        echoes.removeAll { $0.sent.timeIntervalSinceNow < -30 }
-        if !text.isEmpty { echoes.append(Echo(text: text, after: msgs.last?.id, stamp: tab.updatedAt)) }
-    }
-
-    /// Downscaled JPEG small enough for one CloudKit record (1 MB cap, base64 inflates 4/3).
-    static func jpegBase64(_ data: Data) -> String? {
-        guard let img = UIImage(data: data) else { return nil }
-        for side in [2048.0, 1536, 1024, 768] {
-            let scale = min(1, side / max(img.size.width, img.size.height))
-            let size = CGSize(width: img.size.width * scale, height: img.size.height * scale)
-            let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1
-            let small = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
-            if let jpg = small.jpegData(compressionQuality: 0.7), jpg.count < 650_000 { return jpg.base64EncodedString() }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: terminalNearBottom)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showFind {
+                SessionFindBar(
+                    query: $findQuery,
+                    matchCount: terminalMatchCount,
+                    activeIndex: safeTermHit,
+                    palette: palette,
+                    onStep: { delta in
+                        guard terminalMatchCount > 0 else { return }
+                        findHitIndex = (safeTermHit + delta + terminalMatchCount) % terminalMatchCount
+                    },
+                    onClose: {
+                        showFind = false
+                        findQuery = ""
+                    }
+                )
+            }
         }
-        return nil
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                // Interactive tap-to-answer permission prompt right over terminal sessions too
+                if let prompt, !hideTerminalPrompt {
+                    let key = promptKey(prompt)
+                    VStack(spacing: 4) {
+                        HStack {
+                            Spacer()
+                            Button {
+                                hideTerminalPrompt = true
+                            } label: {
+                                Label("Show Raw Screen", systemImage: "chevron.down")
+                                    .font(ui(12, bold: true, relativeTo: .caption))
+                                    .foregroundStyle(palette.inkSecondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        PermissionPromptCard(
+                            prompt: prompt,
+                            answered: uiState.answeredPrompts.contains(key),
+                            palette: palette,
+                            onPick: { idx in
+                                uiState.answeredPrompts.insert(key)
+                                store.send("\(idx + 1)", to: tab)
+                            },
+                            onMultiSubmit: {
+                                uiState.answeredPrompts.insert(key)
+                                store.send(ScreenPrompt.multiSelectSubmit, to: tab)
+                            }
+                        )
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                    .background(.bar)
+                }
+
+                ForEach(pending) { echo in
+                    HStack(spacing: 8) {
+                        Text(echo.text).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text("Sending…")
+                    }
+                    .font(mono(12, relativeTo: .caption))
+                    .foregroundStyle(palette.inkSecondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                }
+
+                TerminalKeyStrip(
+                    tab: tab,
+                    showJobPicks: tab.title.hasPrefix("job:") && tab.attention,
+                    multiSelect: prompt?.multiSelect == true,
+                    palette: palette
+                ) { seq in
+                    store.send(seq, to: tab)
+                }
+
+                ComposerBar(
+                    tab: tab,
+                    chat: false,
+                    model: model,
+                    compose: uiState.compose,
+                    palette: palette
+                ) { text in
+                    recordSent(text, tab: tab, msgs: msgs)
+                }
+            }
+        }
+        .onChange(of: prompt?.title ?? "") { _, _ in
+            hideTerminalPrompt = false
+        }
+    }
+
+    private func recordSent(_ text: String, tab: MirroredTab, msgs: [ChatMessage]) {
+        uiState.echoes.removeAll { $0.sent.timeIntervalSinceNow < -30 }
+        if !text.isEmpty {
+            uiState.echoes.append(SentEcho(text: text, after: msgs.last?.id, stamp: tab.updatedAt))
+        }
     }
 }
 
-// ─── Composing ───
+// ─── Scroll Tracking Helpers (iOS 18+ precise geometry, iOS 17 safe fallback) ───
 
-/// What is being composed. Its own observable, read only by the bar: a keystroke redraws the
-/// bar and not the session view above it, which decoded the transcript and the screen again
-/// on every character.
-@Observable final class Compose {
-    /// Set once the session is known: what was left unsent in it comes back, also after a relaunch.
-    var key: String? { didSet { draft = key.flatMap { UserDefaults.standard.string(forKey: $0) } ?? "" } }
-    var draft = "" { didSet { if let key { UserDefaults.standard.set(draft.isEmpty ? nil : draft, forKey: key) } } }
-    var focused = false
-    /// Picked, not yet sent: thumbnails above the input; they go out with the next send.
-    var attached: [(id: UUID, thumb: UIImage, b64: String)] = []
+private extension View {
+    @ViewBuilder
+    func trackBottomAnchor(uiState: SessionUIState) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollGeometryChange(for: Bool.self) { geo in
+                if geo.contentSize.height <= geo.visibleRect.height + 24 {
+                    return true
+                }
+                return geo.visibleRect.maxY >= geo.contentSize.height - 80
+            } action: { _, nearBottom in
+                guard uiState.hasSettledInitialScroll else { return }
+                if uiState.isNearBottom != nearBottom {
+                    uiState.isNearBottom = nearBottom
+                    if nearBottom { uiState.hasUnreadBelow = false }
+                }
+            }
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func trackVisibleAnchor(id: String, uiState: SessionUIState) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollVisibilityChange(threshold: 0.4) { visible in
+                if visible && uiState.hasSettledInitialScroll && !uiState.isNearBottom {
+                    uiState.scrollAnchorID = id
+                }
+            }
+        } else {
+            self
+        }
+    }
 }
 
-/// The input bar under a session: the chat composer, or the terminal's one-line bar.
+// ─── Usage Limits Sheet ───
+
+private struct UsageLimitsSheet: View {
+    let bars: [UsageBar]
+    let palette: KnifePalette
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if bars.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Usage Data", systemImage: "gauge.with.needle")
+                            .font(ui(18, bold: true, relativeTo: .headline))
+                            .foregroundStyle(palette.inkStrong)
+                    } description: {
+                        Text("Usage limits appear here when your Mac session's status line displays active quota bars.")
+                            .font(ui(14, relativeTo: .subheadline))
+                            .foregroundStyle(palette.inkSecondary)
+                    }
+                } else {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            ForEach(bars) { bar in
+                                usageRow(bar)
+                            }
+                        }
+                        .padding(18)
+                    }
+                }
+            }
+            .background(palette.canvas.ignoresSafeArea())
+            .navigationTitle("Usage Limits")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .font(ui(16, bold: true, relativeTo: .body))
+                }
+            }
+        }
+        .presentationDetents([.height(CGFloat(190 + max(1, bars.count) * 90)), .medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func usageRow(_ bar: UsageBar) -> some View {
+        let high = bar.pct >= 85
+        let barColor = high ? palette.attention : palette.accent
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if high {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.attention)
+                        .accessibilityHidden(true)
+                }
+                Text(bar.title.capitalized)
+                    .font(ui(14, bold: true, relativeTo: .subheadline))
+                    .foregroundStyle(palette.inkStrong)
+                Spacer(minLength: 8)
+                if let reset = bar.reset {
+                    Text("Resets in \(reset)")
+                        .font(ui(12, relativeTo: .caption))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.inkSecondary)
+                }
+            }
+
+            HStack(spacing: 10) {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(palette.surfaceRaised)
+                        Capsule()
+                            .fill(barColor)
+                            .frame(width: max(8, g.size.width * CGFloat(bar.pct) / 100))
+                    }
+                }
+                .frame(height: 10)
+
+                Text("\(bar.pct)%")
+                    .font(ui(14, bold: true, relativeTo: .subheadline))
+                    .monospacedDigit()
+                    .foregroundStyle(high ? palette.attention : palette.inkStrong)
+                    .frame(minWidth: 42, alignment: .trailing)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(high ? palette.attention.opacity(0.45) : palette.hairline, lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(usageAccessibility(bar))
+    }
+
+    private func usageAccessibility(_ bar: UsageBar) -> String {
+        var text = "\(bar.title), \(bar.pct) percent used"
+        if bar.pct >= 85 { text += ", nearing limit" }
+        if let reset = bar.reset { text += ", resets in \(reset)" }
+        return text
+    }
+}
+
+// ─── Composer Bar (Chat & Terminal, Visible Dictation, Autocorrect On, 44 pt Targets) ───
+
 private struct ComposerBar: View {
     let tab: MirroredTab
     let chat: Bool
-    var multiSelect = false
-    var model: String? = nil   // "<model> · <effort>" of the latest turn
-    @Bindable var c: Compose
-    let sent: (String) -> Void
+    var model: String? = nil
+    @Bindable var compose: Compose
+    let palette: KnifePalette
+    let onSent: (String) -> Void
+
     @EnvironmentObject var store: MirrorStore
     @State private var photos: [PhotosPickerItem] = []
     @State private var showLibrary = false
     @State private var showCamera = false
-    private var canSend: Bool { !c.draft.isEmpty || !c.attached.isEmpty }
-    /// Nothing to send and Claude busy: the send button stops it instead (Esc).
+    @State private var dictating = false
+    @State private var dictationBase = ""
+    @State private var dictationLast = ""
+
+    private var canSend: Bool {
+        !compose.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !compose.attached.isEmpty
+    }
     private var stopping: Bool { !canSend && tab.working && !tab.attention }
 
     var body: some View {
         VStack(spacing: 0) {
-            attachmentStrip
-            modelRow
-            if chat { composer } else { terminalBar }
+            Rectangle().fill(palette.hairline).frame(height: 0.5)
+            VStack(spacing: 0) {
+                attachmentStrip
+                modelRow
+                inputRow
+            }
+            .frame(maxWidth: KnifeMetrics.readableMaxWidth + 24)
+            .frame(maxWidth: .infinity)
+        }
+        .background(.bar)
+        .onDisappear {
+            if dictating { stopDictation() }
         }
     }
 
-    /// The session's model · effort above the input; tap to change either. The Mac types
-    /// `/model <alias>` or `/effort <level>` into Claude Code, and the label follows.
-    // ponytail: Claude is told from Codex by the model's name — the phone gets no agent flag.
-    // Publish one with the tab if a Claude session on an unlisted model needs this menu.
-    @ViewBuilder private var modelRow: some View {
+    @ViewBuilder
+    private var modelRow: some View {
         let parts = (model ?? "").components(separatedBy: " · ")
         if let model, ChatTranscript.models.contains(where: parts[0].contains) {
             HStack {
                 Menu {
-                    Section("model") {
-                        ForEach(ChatTranscript.models, id: \.self) { pick($0, on: parts[0].contains($0), "/model ") }
+                    Section("Model") {
+                        ForEach(ChatTranscript.models, id: \.self) { name in
+                            modelPickButton(name, selected: parts[0].contains(name), command: "/model ")
+                        }
                     }
-                    Section("effort") {
-                        ForEach(ChatTranscript.efforts, id: \.self) { pick($0, on: parts.count > 1 && parts[1] == $0, "/effort ") }
+                    Section("Reasoning Effort") {
+                        ForEach(ChatTranscript.efforts, id: \.self) { level in
+                            modelPickButton(level, selected: parts.count > 1 && parts[1] == level, command: "/effort ")
+                        }
                     }
                 } label: {
-                    Text(model + " ▾").font(mono(10)).foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        Text(model)
+                            .font(mono(12, relativeTo: .caption))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.inkSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(palette.surface))
+                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
                 }
                 .menuOrder(.fixed)
+                .accessibilityLabel("Model and effort: \(model)")
+                .accessibilityHint("Opens menu to switch model or reasoning effort")
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12).padding(.top, 6)
-            .background(.bar)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
         }
     }
 
-    private func pick(_ name: String, on: Bool, _ command: String) -> some View {
-        Button { store.send(command + name + "\r", to: tab) } label: {
-            if on { Label(name, systemImage: "checkmark") } else { Text(name) }
+    private func modelPickButton(_ name: String, selected: Bool, command: String) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            store.send(command + name + "\r", to: tab)
+        } label: {
+            if selected { Label(name, systemImage: "checkmark") } else { Text(name) }
         }
     }
 
-    private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            photoButton(size: 22)
-            ComposeField(text: $c.draft, focused: $c.focused, placeholder: "Message", onImage: attach, onReturn: submit)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 18).fill(Color.primary.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.primary.opacity(0.15), lineWidth: 1).allowsHitTesting(false))
-            Button(action: stopping ? stop : submit) {
-                Image(systemName: stopping ? "stop.circle.fill" : "arrow.up.circle.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(canSend || stopping ? knifeAccent : Color.secondary.opacity(0.5))
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend && !stopping)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.bar)
-    }
+    private var inputRow: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            photoButton
 
-    private var terminalBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            if tab.title.hasPrefix("job:"), tab.attention { // routing wants a pick: one tap
-                ForEach(1...3, id: \.self) { n in
-                    Button { store.send("\(n)\r", to: tab) } label: {
-                        Text("\(n)").font(mono(13, bold: true)).frame(width: 28, height: 28)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(knifeAccent.opacity(0.25)))
-                    }
-                    .buttonStyle(.plain)
+            HStack(alignment: .bottom, spacing: 4) {
+                ComposeField(
+                    text: $compose.draft,
+                    focused: $compose.focused,
+                    placeholder: dictating ? "Listening…" : (chat ? "Message" : "Type message or command"),
+                    maxLines: chat ? 5 : 4,
+                    prose: chat,
+                    onImage: attach,
+                    onReturn: submit
+                )
+                .padding(.leading, 12)
+                .padding(.vertical, 9)
+
+                Button {
+                    toggleDictation()
+                } label: {
+                    Image(systemName: dictating ? "waveform.circle.fill" : "mic")
+                        .font(.system(size: dictating ? 22 : 17, weight: .medium))
+                        .foregroundStyle(dictating ? palette.danger : palette.inkSecondary)
+                        .frame(width: 38, height: 38)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(KnifePressButtonStyle())
+                .accessibilityLabel(dictating ? "Stop dictation" : "Dictate message")
+                .accessibilityHint("Converts speech to text in the message box")
             }
-            if multiSelect {
-                Button { store.send(ScreenPrompt.multiSelectSubmit, to: tab) } label: {
-                    Text("submit ›").font(mono(11, bold: true))
-                }
-                .buttonStyle(.plain)
-            }
-            photoButton(size: 15)
-            ComposeField(text: $c.draft, focused: $c.focused, placeholder: "type here, ⏎ sends", maxLines: 4, onImage: attach, onReturn: submit)
-            if c.focused {
+            .background(
+                RoundedRectangle(cornerRadius: KnifeMetrics.composerRadius, style: .continuous)
+                    .fill(dictating ? palette.dangerFill.opacity(0.6) : palette.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: KnifeMetrics.composerRadius, style: .continuous)
+                    .stroke(dictating ? palette.danger.opacity(0.6) : palette.hairline, lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+
+            if !chat && compose.focused {
                 Button {
                     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 } label: {
-                    Image(systemName: "keyboard.chevron.compact.down").font(.system(size: 15))
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(palette.inkSecondary)
+                        .frame(width: KnifeMetrics.minTouchTarget, height: KnifeMetrics.minTouchTarget)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KnifePressButtonStyle())
+                .accessibilityLabel("Dismiss keyboard")
             }
-            Button(action: stopping ? stop : submit) { Text(stopping ? "stop" : "send").font(ui(13, bold: true)) }
-                .buttonStyle(.plain)
-                .disabled(!canSend && !stopping)
+
+            Button(action: stopping ? stop : submit) {
+                Image(systemName: stopping ? "stop.circle.fill" : "arrow.up.circle.fill")
+                    .font(.system(size: 32))
+                    .foregroundStyle(
+                        stopping ? palette.danger : (canSend ? palette.accent : palette.inkTertiary.opacity(0.45))
+                    )
+                    .frame(width: KnifeMetrics.minTouchTarget, height: KnifeMetrics.minTouchTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(KnifePressButtonStyle())
+            .disabled(!canSend && !stopping)
+            .accessibilityLabel(stopping ? "Stop agent" : "Send message")
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(.bar)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
     }
 
-    /// Photos — taken, picked, or pasted into the box — wait as thumbnails above the input
-    /// until the next send.
-    private func photoButton(size: CGFloat) -> some View {
+    private var photoButton: some View {
         Menu {
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button { showCamera = true } label: { Label("Take Photo", systemImage: "camera") }
             }
             Button { showLibrary = true } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
         } label: {
-            Image(systemName: "plus").font(.system(size: size)).foregroundStyle(knifeAccent)
-                .padding(.bottom, size > 20 ? 6 : 0)
+            Image(systemName: "plus")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(palette.inkSecondary)
+                .frame(width: KnifeMetrics.minTouchTarget, height: KnifeMetrics.minTouchTarget)
+                .background(Circle().fill(palette.surface))
+                .overlay(Circle().stroke(palette.hairline, lineWidth: 1))
+                .contentShape(Circle())
         }
+        .accessibilityLabel("Attach photo")
         .photosPicker(isPresented: $showLibrary, selection: $photos, matching: .images)
         .fullScreenCover(isPresented: $showCamera) { CameraPicker(shot: attach).ignoresSafeArea() }
         .onChange(of: photos) { _, items in
@@ -506,69 +1156,120 @@ private struct ComposerBar: View {
         }
     }
 
+    private func toggleDictation() {
+        if dictating {
+            stopDictation()
+            return
+        }
+        let existing = compose.draft
+        dictationBase = existing.isEmpty || existing.hasSuffix(" ") ? existing : existing + " "
+        dictationLast = existing
+        let started = Dictation.shared.start { heard in
+            guard compose.draft == dictationLast else { return }
+            dictationLast = dictationBase + heard
+            compose.draft = dictationLast
+        }
+        if started {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            dictating = true
+        }
+    }
+
+    private func stopDictation() {
+        Dictation.shared.stop()
+        dictating = false
+    }
+
     private func attach(_ img: UIImage) {
         if let data = img.jpegData(compressionQuality: 0.9) { attach(data) }
     }
 
     private func attach(_ data: Data) {
-        guard let b64 = SessionDetailView.jpegBase64(data),
-              let jpg = Data(base64Encoded: b64), let img = UIImage(data: jpg) else { return }
-        c.attached.append((UUID(), img.preparingThumbnail(of: CGSize(width: 160, height: 160)) ?? img, b64))
+        guard let b64 = jpegBase64(data),
+              let jpg = Data(base64Encoded: b64),
+              let img = UIImage(data: jpg) else { return }
+        compose.attached.append((UUID(), img.preparingThumbnail(of: CGSize(width: 160, height: 160)) ?? img, b64))
+    }
+
+    private func jpegBase64(_ data: Data) -> String? {
+        guard let img = UIImage(data: data) else { return nil }
+        for side in [2048.0, 1536, 1024, 768] {
+            let scale = min(1, side / max(img.size.width, img.size.height))
+            let size = CGSize(width: img.size.width * scale, height: img.size.height * scale)
+            let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1
+            let small = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+            if let jpg = small.jpegData(compressionQuality: 0.7), jpg.count < 650_000 {
+                return jpg.base64EncodedString()
+            }
+        }
+        return nil
     }
 
     private func stop() {
+        if dictating { stopDictation() }
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
         store.send("\u{1b}", to: tab)
     }
 
-    @ViewBuilder private var attachmentStrip: some View {
-        if !c.attached.isEmpty {
+    @ViewBuilder
+    private var attachmentStrip: some View {
+        if !compose.attached.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(c.attached, id: \.id) { a in
-                        Image(uiImage: a.thumb).resizable().scaledToFill()
-                            .frame(width: 56, height: 56).clipped()
+                HStack(spacing: 10) {
+                    ForEach(compose.attached, id: \.id) { a in
+                        Image(uiImage: a.thumb)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 60, height: 60)
+                            .clipShape(RoundedRectangle(cornerRadius: KnifeMetrics.thumbRadius, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: KnifeMetrics.thumbRadius, style: .continuous)
+                                    .stroke(palette.hairline, lineWidth: 1)
+                            )
                             .overlay(alignment: .topTrailing) {
-                                Button { c.attached.removeAll { $0.id == a.id } } label: {
-                                    Image(systemName: "xmark.circle.fill").font(.system(size: 16))
-                                        .foregroundStyle(.white, .black.opacity(0.6))
+                                Button {
+                                    compose.attached.removeAll { $0.id == a.id }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(.white, .black.opacity(0.72))
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain).padding(2)
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove attached photo")
                             }
                     }
                 }
-                .padding(.horizontal, 12).padding(.top, 8)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
             }
             .frame(maxWidth: .infinity)
-            .background(.bar)
         }
     }
 
-    /// The send button, and ⏎ — which with nothing typed sends a bare Enter (answers a prompt).
     private func submit() {
+        if dictating { stopDictation() }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        // each photo lands on the Mac as a pasted path; in a Claude tab a newline (Ctrl+J)
-        // then keeps the message on its own line instead of running into the path
-        for a in c.attached { store.send(CloudSync.imagePrefix + a.b64, to: tab) }
-        let sep = !c.attached.isEmpty && !c.draft.isEmpty && !tab.chat.isEmpty ? "\n" : ""
-        c.attached = []
-        store.send(sep + c.draft + "\r", to: tab)
-        sent(c.draft.trimmingCharacters(in: .whitespacesAndNewlines))
-        c.draft = ""
+        for a in compose.attached { store.send(CloudSync.imagePrefix + a.b64, to: tab) }
+        let sep = !compose.attached.isEmpty && !compose.draft.isEmpty && !tab.chat.isEmpty ? "\n" : ""
+        compose.attached = []
+        let payload = compose.draft
+        store.send(sep + payload + "\r", to: tab)
+        onSent(payload.trimmingCharacters(in: .whitespacesAndNewlines))
+        compose.draft = ""
     }
 }
 
-/// The text box of every composer. A UITextView, not TextField(axis: .vertical): there ⏎
-/// submits or lands in the text as a newline by turns, and UIKit writes a just-cleared binding
-/// back (iOS 26, 27), so the sent message stayed in the box. Here ⏎ always calls onReturn and
-/// is never text, and the keyboard stays up.
+// ─── ComposeField (UITextView with Dynamic Type, Autocorrect, Paste Image & Hold-to-Talk) ───
+
 struct ComposeField: UIViewRepresentable {
     @Binding var text: String
     var focused: Binding<Bool> = .constant(false)
     let placeholder: String
     var maxLines = 5
-    var prose = false   // a dictated request rather than terminal input: autocorrect and capitals stay on
-    var onImage: ((UIImage) -> Void)? = nil   // Paste with a picture on the clipboard attaches it
+    var prose = false
+    var onImage: ((UIImage) -> Void)? = nil
     let onReturn: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -577,16 +1278,18 @@ struct ComposeField: UIViewRepresentable {
         let tv = PasteTextView()
         tv.delegate = context.coordinator
         tv.backgroundColor = .clear
-        tv.font = UIFont(name: "JetBrains Mono", size: 14) ?? .monospacedSystemFont(ofSize: 14, weight: .regular) // this build bundles JetBrains Mono, not Space Mono
+        tv.adjustsFontForContentSizeCategory = true
+        tv.font = uiKitFont(prose ? 16 : 14, bold: false, mono: !prose, textStyle: prose ? .body : .callout)
+        tv.textColor = .label
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0
         tv.returnKeyType = .send
-        if !prose { // a command must arrive as typed: no “ ” for quotes, no — for --
-            tv.autocorrectionType = .no; tv.autocapitalizationType = .none
-            tv.smartQuotesType = .no; tv.smartDashesType = .no; tv.smartInsertDeleteType = .no
-        }
+        applyInputTraits(to: tv)
         let hint = context.coordinator.hint
-        hint.text = placeholder; hint.font = tv.font; hint.textColor = .placeholderText
+        hint.text = placeholder
+        hint.font = tv.font
+        hint.adjustsFontForContentSizeCategory = true
+        hint.textColor = .placeholderText
         hint.sizeToFit()
         tv.addSubview(hint)
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
@@ -597,18 +1300,39 @@ struct ComposeField: UIViewRepresentable {
     }
 
     func updateUIView(_ tv: UITextView, context: Context) {
-        context.coordinator.parent = self // onReturn closes over the tab as it is now
+        context.coordinator.parent = self
         (tv as? PasteTextView)?.onImage = onImage
+        applyInputTraits(to: tv)
+        let targetFont = uiKitFont(prose ? 16 : 14, bold: false, mono: !prose, textStyle: prose ? .body : .callout)
+        if tv.font != targetFont {
+            tv.font = targetFont
+            context.coordinator.hint.font = targetFont
+        }
+        if context.coordinator.hint.text != placeholder && !context.coordinator.holdingDictation {
+            context.coordinator.hint.text = placeholder
+            context.coordinator.hint.sizeToFit()
+        }
         guard tv.text != text else { return }
         tv.text = text
         context.coordinator.hint.isHidden = !text.isEmpty
         tv.invalidateIntrinsicContentSize()
     }
 
-    /// As tall as its text, up to maxLines; past that it scrolls.
+    private func applyInputTraits(to tv: UITextView) {
+        if tv.autocorrectionType != .yes { tv.autocorrectionType = .yes }
+        if tv.spellCheckingType != .yes { tv.spellCheckingType = .yes }
+        if tv.autocapitalizationType != .sentences { tv.autocapitalizationType = .sentences }
+        let smartQuotes: UITextSmartQuotesType = prose ? .default : .no
+        let smartDashes: UITextSmartDashesType = prose ? .default : .no
+        let smartInsert: UITextSmartInsertDeleteType = prose ? .default : .no
+        if tv.smartQuotesType != smartQuotes { tv.smartQuotesType = smartQuotes }
+        if tv.smartDashesType != smartDashes { tv.smartDashesType = smartDashes }
+        if tv.smartInsertDeleteType != smartInsert { tv.smartInsertDeleteType = smartInsert }
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView tv: UITextView, context: Context) -> CGSize? {
         guard let w = proposal.width, w > 0, w.isFinite else { return nil }
-        let line = tv.font?.lineHeight ?? 18
+        let line = tv.font?.lineHeight ?? 20
         let h = tv.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
         return CGSize(width: w, height: min(max(h, line), ceil(line * CGFloat(maxLines))))
     }
@@ -616,10 +1340,9 @@ struct ComposeField: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: ComposeField
         let hint = UILabel()
+        var holdingDictation = false
         init(_ parent: ComposeField) { self.parent = parent }
 
-        /// Keyboard down, hold the box: talk, and the words land in it as they are heard.
-        /// Letting go stops listening; nothing is sent.
         @objc func hold(_ g: UILongPressGestureRecognizer) {
             guard let tv = g.view as? UITextView else { return }
             switch g.state {
@@ -627,17 +1350,18 @@ struct ComposeField: UIViewRepresentable {
                 let base = tv.text.isEmpty || tv.text.hasSuffix(" ") ? tv.text ?? "" : tv.text + " "
                 var last = tv.text ?? ""
                 let on = Dictation.shared.start { [weak self, weak tv] heard in
-                    // typed over or sent since: a late transcript must not bring the text back
                     guard let self, let tv, tv.text == last else { return }
                     last = base + heard
                     tv.text = last
                     self.textViewDidChange(tv)
                 }
-                guard on else { return } // the first hold only asks for the mic
+                guard on else { return }
+                holdingDictation = true
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                hint.text = "listening…"; hint.sizeToFit()
-                tv.backgroundColor = UIColor(knifeAccent).withAlphaComponent(0.18)
+                hint.text = "Listening…"; hint.sizeToFit()
+                tv.backgroundColor = UIColor(knifeAccent).withAlphaComponent(0.16)
             case .ended, .cancelled, .failed:
+                holdingDictation = false
                 Dictation.shared.stop()
                 hint.text = parent.placeholder; hint.sizeToFit()
                 tv.backgroundColor = .clear
@@ -645,15 +1369,12 @@ struct ComposeField: UIViewRepresentable {
             }
         }
 
-        /// Only with the keyboard down: with it up, a hold is the loupe and the selection as ever.
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { g.view?.isFirstResponder == false }
-        /// The text view's own tap and hold wait for ours, or a hold would also open the keyboard.
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             other.view == g.view
         }
 
         func textView(_ tv: UITextView, shouldChangeTextIn range: NSRange, replacementText s: String) -> Bool {
-            // mid-composition (pinyin, kana) ⏎ belongs to the input method: it commits the candidate
             guard s == "\n", tv.markedTextRange == nil else { return true }
             parent.onReturn()
             return false
@@ -670,7 +1391,6 @@ struct ComposeField: UIViewRepresentable {
     }
 }
 
-/// A text view whose Paste takes a picture off the clipboard too.
 private final class PasteTextView: UITextView {
     var onImage: ((UIImage) -> Void)?
 
@@ -685,7 +1405,6 @@ private final class PasteTextView: UITextView {
     }
 }
 
-/// The system camera; hands back the shot.
 private struct CameraPicker: UIViewControllerRepresentable {
     let shot: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -711,16 +1430,13 @@ private struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-// ─── Hold to talk ───
+// ─── Voice Dictation ───
 
-/// The mic into a live transcript, on the phone when the language allows it. Not @MainActor:
-/// the audio tap and the recognizer call back on their own threads.
 final class Dictation {
     static let shared = Dictation()
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
 
-    /// False when it did not start — the first time, because it is asking for the mic instead.
     func start(_ heard: @escaping (String) -> Void) -> Bool {
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
               AVAudioApplication.shared.recordPermission == .granted else {
@@ -742,8 +1458,6 @@ final class Dictation {
             return false
         }
         request = req
-        // ponytail: one recognition task per hold, so the transcript is whatever that task
-        // reports — if a long pause ever restarts it mid-hold, keep the finished segments here.
         rec.recognitionTask(with: req) { result, _ in
             guard let text = result?.bestTranscription.formattedString, !text.isEmpty else { return }
             DispatchQueue.main.async { heard(text) }
@@ -751,7 +1465,6 @@ final class Dictation {
         return true
     }
 
-    /// The last words still arrive after this, once the recognizer has finished with them.
     func stop() {
         guard let req = request else { return }
         request = nil
@@ -759,203 +1472,5 @@ final class Dictation {
         engine.inputNode.removeTap(onBus: 0)
         req.endAudio()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-}
-
-// ─── Native mirror of the Mac's screen ───
-// The Mac publishes the visible screen as styled runs; the phone renders an
-// attributed string — real colors, bold/dim/underline, wrapped to the screen
-// width (never side-scrolls), native selection and copy. Long horizontal rules
-// and padding are squeezed so the desktop's box drawing fits the phone.
-
-private func uiColor(_ c: TermTheme.RGB, alpha: CGFloat = 1) -> UIColor {
-    UIColor(red: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: alpha)
-}
-
-struct MirrorTextView: UIViewRepresentable {
-    let styled: Data
-    let dark: Bool
-    let size: CGFloat
-    let wrap: Bool
-
-    func makeUIView(context: Context) -> MirrorTextUIView {
-        let tv = MirrorTextUIView()
-        tv.isEditable = false
-        tv.isSelectable = true
-        tv.alwaysBounceVertical = true
-        tv.showsHorizontalScrollIndicator = true
-        tv.startPinchToZoom()
-        tv.keyboardDismissMode = .interactive
-        // room for the overlaid compose bar so scrolled-to-bottom content clears it
-        tv.contentInset.bottom = 52
-        tv.verticalScrollIndicatorInsets.bottom = 52
-        tv.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
-        return tv
-    }
-
-    func updateUIView(_ tv: MirrorTextUIView, context: Context) {
-        tv.linkTextAttributes = [
-            .foregroundColor: (dark ? TermTheme.dark : TermTheme.light).accent.uiColor,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-        ]
-        tv.render(styled: styled, dark: dark, size: size, wrap: wrap)
-    }
-}
-
-final class MirrorTextUIView: UITextView {
-    private var lastStyled = Data()
-    private var lastDark: Bool?
-    private var lastWidth: CGFloat = 0
-    private var lastSize: CGFloat = 12
-    private var lastWrap = true
-    private var pinchBase: CGFloat = 12
-
-    /// Pinch changes the point size and re-renders, so text stays sharp at any
-    /// zoom (a transform would just blow up the same bitmap).
-    func startPinchToZoom() {
-        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
-    }
-
-    @objc private func pinched(_ g: UIPinchGestureRecognizer) {
-        if g.state == .began { pinchBase = lastSize }
-        let next = max(4, min(24, pinchBase * g.scale))
-        guard abs(next - lastSize) > 0.15 else { return }
-        lastSize = next
-        UserDefaults.standard.set(Double(next), forKey: "knife.mirrorSize")
-        rerender()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if abs(bounds.width - lastWidth) > 0.5 {
-            lastWidth = bounds.width
-            rerender()
-        }
-    }
-
-    func render(styled: Data, dark: Bool, size: CGFloat, wrap: Bool) {
-        guard styled != lastStyled || dark != lastDark || size != lastSize || wrap != lastWrap else { return }
-        lastStyled = styled
-        lastDark = dark
-        lastSize = size
-        lastWrap = wrap
-        rerender()
-    }
-
-    private func rerender() {
-        let theme: TermTheme = (lastDark ?? false) ? .dark : .light
-        backgroundColor = uiColor(theme.background)
-        guard bounds.width > 40, let screen = StyledScreen.decode(lastStyled) else { return }
-
-        let usable = bounds.width - textContainerInset.left - textContainerInset.right - 2 * textContainer.lineFragmentPadding
-        // Actual size: let the container run as wide as the Mac's screen and scroll
-        // sideways. Wrapped: the container tracks the phone and lines are folded.
-        textContainer.widthTracksTextView = lastWrap
-        let tall = CGFloat.greatestFiniteMagnitude
-        textContainer.size = CGSize(width: lastWrap ? usable : 100_000, height: tall)
-        let size = lastSize
-        let regular = Self.font(size: size, bold: false)
-        let boldFont = Self.font(size: size, bold: true)
-        let cellW = ("W" as NSString).size(withAttributes: [.font: regular]).width
-        let cols = max(20, Int(usable / cellW))
-
-        // Prose wraps on words; box drawing and rules wrap on characters, so the
-        // desktop's frames keep their shape instead of being re-flowed as words.
-        // At actual size nothing wraps at all — that's the point of the mode.
-        let prose = NSMutableParagraphStyle(); prose.lineBreakMode = lastWrap ? .byWordWrapping : .byClipping
-        let boxes = NSMutableParagraphStyle(); boxes.lineBreakMode = lastWrap ? .byCharWrapping : .byClipping
-        let out = NSMutableAttributedString()
-        for (i, line) in screen.lines.enumerated() {
-            let para = Self.isBoxDrawing(line) ? boxes : prose
-            // Squeezing rules and padding is a fit-the-phone trick; at actual size
-            // the line is shown exactly as the Mac drew it.
-            for run in (lastWrap ? Self.squeeze(line, toCols: cols) : line) {
-                let style = run.s ?? 0
-                var attrs: [NSAttributedString.Key: Any] = [.paragraphStyle: para]
-                attrs[.font] = style & StyledScreen.styleBold != 0 ? boldFont : regular
-                var fg = run.f.map { theme.rgb(code: $0) } ?? theme.foreground
-                var bg = run.g.map { theme.rgb(code: $0) }
-                if style & StyledScreen.styleInverse != 0 {
-                    (fg, bg) = (bg ?? theme.background, fg)
-                }
-                attrs[.foregroundColor] = uiColor(fg, alpha: style & StyledScreen.styleDim != 0 ? 0.55 : 1)
-                if let bg { attrs[.backgroundColor] = uiColor(bg) }
-                if style & StyledScreen.styleUnderline != 0 { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-                if style & StyledScreen.styleItalic != 0 { attrs[.obliqueness] = 0.2 }
-                out.append(NSAttributedString(string: run.t, attributes: attrs))
-            }
-            if i < screen.lines.count - 1 {
-                out.append(NSAttributedString(string: "\n", attributes: [.font: regular, .paragraphStyle: prose]))
-            }
-        }
-
-        Self.linkify(out)
-
-        let firstLoad = attributedText.length == 0
-        let nearBottom = contentOffset.y >= contentSize.height - bounds.height - 60
-        attributedText = out
-        if firstLoad || nearBottom {
-            layoutIfNeeded()
-            let y = max(0, contentSize.height - bounds.height + adjustedContentInset.bottom)
-            setContentOffset(CGPoint(x: 0, y: y), animated: false)
-        }
-    }
-
-    static func font(size: CGFloat, bold: Bool) -> UIFont {
-        UIFont(name: bold ? "JetBrains Mono Bold" : "JetBrains Mono", size: size)
-            ?? .monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
-    }
-
-    /// A line carrying box-drawing or block characters is a frame, not a sentence.
-    static func isBoxDrawing(_ line: [TermRun]) -> Bool {
-        line.contains { run in
-            run.t.unicodeScalars.contains { (0x2500...0x259F).contains(Int($0.value)) }
-        }
-    }
-
-    /// Mark URLs as tappable links (UITextView opens them natively). The screen
-    /// arrives as styled runs, so detection has to run on the final string.
-    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-
-    static func linkify(_ out: NSMutableAttributedString) {
-        guard let detector = linkDetector else { return }
-        let s = out.string as NSString
-        for m in detector.matches(in: out.string, range: NSRange(location: 0, length: s.length)) {
-            guard let url = m.url else { continue }
-            out.addAttribute(.link, value: url, range: m.range)
-        }
-    }
-
-    /// Shrink runs of repeated "horizontal" characters (rules, padding) so the
-    /// desktop's box drawing fits `cols`; leading indentation is left alone.
-    static func squeeze(_ line: [TermRun], toCols cols: Int) -> [TermRun] {
-        let squeezable: Set<Character> = ["─", "━", "═", "╌", "┄", "┈", "╍", "┅", "┉", "⎯", "▁", "▔", "-", "=", "_", "·", " "]
-        var overflow = line.reduce(0) { $0 + $1.t.count } - cols
-        guard overflow > 0 else { return line }
-        var out: [TermRun] = []
-        var seenInk = false
-        for var run in line {
-            if overflow <= 0 { out.append(run); continue }
-            var newText = ""
-            var i = run.t.startIndex
-            while i < run.t.endIndex {
-                let ch = run.t[i]
-                var j = run.t.index(after: i)
-                while j < run.t.endIndex, run.t[j] == ch { j = run.t.index(after: j) }
-                var len = run.t.distance(from: i, to: j)
-                let isIndent = ch == " " && !seenInk
-                if ch != " " { seenInk = true }
-                if overflow > 0, len > 4, !isIndent, squeezable.contains(ch) {
-                    let cut = min(len - 4, overflow)
-                    len -= cut
-                    overflow -= cut
-                }
-                newText += String(repeating: ch, count: len)
-                i = j
-            }
-            run.t = newText
-            out.append(run)
-        }
-        return out
     }
 }
