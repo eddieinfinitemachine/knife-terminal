@@ -12,14 +12,6 @@ public enum ChiefRuntime: String, Codable, CaseIterable, Sendable {
         case .codex: "Codex"
         }
     }
-
-    public var symbolName: String {
-        switch self {
-        case .claude: "terminal"
-        case .agy: "sparkles.rectangle.stack"
-        case .codex: "cpu"
-        }
-    }
 }
 
 public enum ChiefThreadState: String, Codable, Sendable {
@@ -34,10 +26,10 @@ public enum ChiefThreadState: String, Codable, Sendable {
     public var label: String {
         switch self {
         case .working: "Working"
-        case .waitingApproval: "Needs Approval"
-        case .waitingInput: "Needs Input"
-        case .stalled: "Stalled"
-        case .rateLimited: "Rate Limited"
+        case .waitingApproval: "Waiting for your OK"
+        case .waitingInput: "Waiting for you"
+        case .stalled: "Stuck"
+        case .rateLimited: "Waiting for its usage limit"
         case .idle: "Idle"
         case .done: "Done"
         }
@@ -69,30 +61,6 @@ public enum ChiefDecisionKind: String, Codable, Sendable {
     case verifyFailed = "verify_failed"
     case approvalRequired = "approval_required"
     case circuitBreaker = "circuit_breaker"
-
-    public var badgeLabel: String {
-        switch self {
-        case .hardStop: "Hard-stop"
-        case .productCall: "Product Call"
-        case .collision: "Collision"
-        case .readyToReview: "Ready to Review"
-        case .verifyFailed: "Verify Failed"
-        case .approvalRequired: "Approval"
-        case .circuitBreaker: "Circuit Breaker"
-        }
-    }
-
-    public var symbolName: String {
-        switch self {
-        case .hardStop: "hand.raised.fill"
-        case .productCall: "questionmark.circle.fill"
-        case .collision: "exclamationmark.triangle.fill"
-        case .readyToReview: "checkmark.seal.fill"
-        case .verifyFailed: "xmark.octagon.fill"
-        case .approvalRequired: "lock.shield.fill"
-        case .circuitBreaker: "bolt.slash.fill"
-        }
-    }
 }
 
 public struct ChiefOverlapThread: Codable, Identifiable, Equatable, Sendable {
@@ -143,18 +111,6 @@ public struct ChiefPendingBranch: Codable, Identifiable, Equatable, Sendable {
 
 public enum ChiefIntegrationStatus: String, Codable, Sendable {
     case idle, merging, verifying, fixing, green, conflict, failed
-
-    public var label: String {
-        switch self {
-        case .idle: "Idle"
-        case .merging: "Merging…"
-        case .verifying: "Verifying…"
-        case .fixing: "Auto-fixing…"
-        case .green: "Combined Green"
-        case .conflict: "Conflict"
-        case .failed: "Verify Failed"
-        }
-    }
 }
 
 public struct ChiefProjectIntegration: Codable, Identifiable, Equatable, Sendable {
@@ -269,15 +225,12 @@ public struct ChiefThread: Codable, Identifiable, Equatable, Sendable {
         if let released = focusReleasedAt, nowMs - released < cooldownMs { return true }
         return false
     }
-
-    public var repoDisplayName: String {
-        guard let repoPath, !repoPath.isEmpty else { return "—" }
-        return URL(fileURLWithPath: repoPath).lastPathComponent
-    }
 }
 
 public struct ChiefGoal: Codable, Identifiable, Equatable, Sendable {
     public var id: String
+    /// Set for a job from the phone: the conversation it belongs to.
+    public var conversationId: String?
     public var title: String
     public var prompt: String
     public var projectKey: String?
@@ -293,12 +246,13 @@ public struct ChiefGoal: Codable, Identifiable, Equatable, Sendable {
     public var createdAt: Double
     public var updatedAt: Double
 
-    public init(id: String, title: String, prompt: String, projectKey: String? = nil,
+    public init(id: String, conversationId: String? = nil, title: String, prompt: String, projectKey: String? = nil,
                 repoPath: String? = nil, preferredRuntime: String = "auto", verifyCmd: String? = nil,
                 allowAutoMerge: Bool = false, verifyRounds: Int = 0, criticRounds: Int = 0,
                 status: String = "queued", summary: String? = nil, prUrl: String? = nil,
                 createdAt: Double = 0, updatedAt: Double = 0) {
-        self.id = id; self.title = title; self.prompt = prompt; self.projectKey = projectKey
+        self.id = id; self.conversationId = conversationId
+        self.title = title; self.prompt = prompt; self.projectKey = projectKey
         self.repoPath = repoPath; self.preferredRuntime = preferredRuntime; self.verifyCmd = verifyCmd
         self.allowAutoMerge = allowAutoMerge; self.verifyRounds = verifyRounds
         self.criticRounds = criticRounds; self.status = status; self.summary = summary
@@ -353,6 +307,24 @@ public struct ChiefAuditEntry: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// What a job from the phone is waiting to hear.
+public struct ChiefQuestion: Codable, Equatable, Sendable {
+    public var goalId: String
+    public var conversationId: String
+    public var messageId: String
+    /// "question", or "approval", which only the phone can give.
+    public var type: String
+    public var text: String
+    public var choices: [String]
+    public var exact: String?
+
+    public init(goalId: String, conversationId: String, messageId: String, type: String = "question",
+                text: String, choices: [String] = [], exact: String? = nil) {
+        self.goalId = goalId; self.conversationId = conversationId; self.messageId = messageId
+        self.type = type; self.text = text; self.choices = choices; self.exact = exact
+    }
+}
+
 public struct ChiefSnapshot: Codable, Equatable, Sendable {
     public var version: Int
     public var ts: Double
@@ -367,23 +339,26 @@ public struct ChiefSnapshot: Codable, Equatable, Sendable {
     public var threads: [ChiefThread]
     public var decisions: [ChiefDecision]
     public var recentAudit: [ChiefAuditEntry]
+    public var questions: [ChiefQuestion]
 
     public init(version: Int = 1, ts: Double = 0, mode: ChiefMode = .shadow,
                 knifeConnected: Bool = false, maxConcurrentSpawned: Int = 4,
                 activeSpawnedCount: Int = 0, focusedTabId: Int? = nil,
                 knifeAppActive: Bool = false, projects: [ChiefProjectIntegration] = [],
                 goals: [ChiefGoal] = [], threads: [ChiefThread] = [],
-                decisions: [ChiefDecision] = [], recentAudit: [ChiefAuditEntry] = []) {
+                decisions: [ChiefDecision] = [], recentAudit: [ChiefAuditEntry] = [],
+                questions: [ChiefQuestion] = []) {
         self.version = version; self.ts = ts; self.mode = mode
         self.knifeConnected = knifeConnected; self.maxConcurrentSpawned = maxConcurrentSpawned
         self.activeSpawnedCount = activeSpawnedCount; self.focusedTabId = focusedTabId
         self.knifeAppActive = knifeAppActive; self.projects = projects; self.goals = goals
         self.threads = threads; self.decisions = decisions; self.recentAudit = recentAudit
+        self.questions = questions
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, ts, mode, knifeConnected, maxConcurrentSpawned, activeSpawnedCount,
-             focusedTabId, knifeAppActive, projects, goals, threads, decisions, recentAudit
+             focusedTabId, knifeAppActive, projects, goals, threads, decisions, recentAudit, questions
     }
 
     public init(from decoder: Decoder) throws {
@@ -401,25 +376,18 @@ public struct ChiefSnapshot: Codable, Equatable, Sendable {
         threads = try c.decode([ChiefThread].self, forKey: .threads)
         decisions = try c.decode([ChiefDecision].self, forKey: .decisions)
         recentAudit = try c.decode([ChiefAuditEntry].self, forKey: .recentAudit)
+        questions = try c.decodeIfPresent([ChiefQuestion].self, forKey: .questions) ?? [] // an older Chief has none
     }
 
     public static let empty = ChiefSnapshot()
 
-    public func scoped(to projectKey: String?) -> (project: ChiefProjectIntegration?, goals: [ChiefGoal], threads: [ChiefThread], decisions: [ChiefDecision]) {
-        guard let projectKey, !projectKey.isEmpty else {
-            return (nil, goals, threads, decisions)
-        }
-        let proj = projects.first { $0.projectKey == projectKey }
-        let pThreads = threads.filter { $0.projectKey == projectKey }
-        let threadIds = Set(pThreads.map(\.id))
-        let pGoals = goals.filter { $0.projectKey == projectKey || ($0.repoPath != nil && $0.repoPath == proj?.repoPath) }
-        let goalIds = Set(pGoals.map(\.id))
-        let pDecisions = decisions.filter {
-            ($0.threadId.map(threadIds.contains) ?? false)
-            || ($0.goalId.map(goalIds.contains) ?? false)
-            || $0.actionJson?.projectKey == projectKey
-        }
-        return (proj, pGoals, pThreads, pDecisions)
+    /// One project's part of it, or everything.
+    public func scoped(to projectKey: String?) -> (project: ChiefProjectIntegration?, goals: [ChiefGoal], threads: [ChiefThread]) {
+        guard let projectKey, !projectKey.isEmpty else { return (nil, goals, threads) }
+        let project = projects.first { $0.projectKey == projectKey }
+        return (project,
+                goals.filter { $0.projectKey == projectKey || ($0.repoPath != nil && $0.repoPath == project?.repoPath) },
+                threads.filter { $0.projectKey == projectKey })
     }
 }
 

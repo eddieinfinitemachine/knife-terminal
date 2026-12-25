@@ -183,12 +183,18 @@ struct ZachFlow: Layout {
         for row in arrange(width: bounds.width, subviews: subviews) {
             var x = bounds.minX
             for i in row.items {
-                let s = subviews[i].sizeThatFits(.unspecified)
-                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - s.height) / 2), proposal: .unspecified)
+                let s = size(subviews[i], width: bounds.width)
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - s.height) / 2), proposal: ProposedViewSize(s))
                 x += s.width + hSpacing
             }
             y += row.height + vSpacing
         }
+    }
+
+    /// Its natural size; one wider than the whole flow wraps inside itself.
+    private func size(_ v: LayoutSubview, width: CGFloat) -> CGSize {
+        let s = v.sizeThatFits(.unspecified)
+        return s.width <= width ? s : v.sizeThatFits(ProposedViewSize(width: width, height: nil))
     }
 
     private struct Row { var items: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
@@ -196,7 +202,7 @@ struct ZachFlow: Layout {
     private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
         var rows: [Row] = [Row()]
         for (i, v) in subviews.enumerated() {
-            let s = v.sizeThatFits(.unspecified)
+            let s = size(v, width: width)
             let extra = rows[rows.count - 1].items.isEmpty ? s.width : rows[rows.count - 1].width + hSpacing + s.width
             if extra > width, !rows[rows.count - 1].items.isEmpty {
                 rows.append(Row(items: [i], width: s.width, height: s.height))

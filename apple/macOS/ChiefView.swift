@@ -1,206 +1,151 @@
 import AppKit
+import Combine
 import SwiftUI
 import KnifeKit
 
-/// Live Chief Manager view inside Knife Terminal (⌘⇧M / footer `chief`).
-/// Uses ChiefFreeze + PointerClock so Needs You cards never jump under a moving pointer or active draft.
+/// Chief, live (⌘⇧M, the bottom bar, or a folder in the sidebar). What needs him keeps its order while the
+/// pointer moves or he is writing an answer, so no card jumps away from under a click.
 struct ChiefView: View {
     @ObservedObject var controller: KnifeWindowController
     @ObservedObject private var client = ChiefClient.shared
     @ObservedObject private var theme = AppModel.shared.theme
 
-    @State private var goalPrompt = ""
-    @State private var goalRepo = ""
-    @State private var goalRuntime = "auto"
-    @State private var runtimeFilter = "all"
-    @State private var replyDrafts: [String: String] = [:]
-    @State private var editingDecisionId: String?
-    @State private var showAudit = false
-
-    @State private var heldDecisionIds: [String]?
+    /// Outlives the view: he may look at a tab before he sends.
+    @MainActor private static var kept = ChiefDrafts()
+    @State private var drafts = kept
+    @State private var showsHistory = false
+    @State private var held: [String]?
     @State private var pointer = PointerClock()
     private static let settle: TimeInterval = 2
     private let tick = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
-    private var liveDecisionIds: [String] {
-        client.snapshot.decisions.map(\.id)
+    private var titles: [Int: String] {
+        Dictionary(controller.tabs.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
     }
 
-    private var shownDecisionIds: [String] {
-        if let held = heldDecisionIds {
-            return ChiefFreeze.frozen(held: held, live: liveDecisionIds)
-        }
-        return liveDecisionIds
-    }
-
-    private var knownRepos: [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for tab in controller.tabs {
-            if let cwd = tab.currentCwd ?? tab.opts.cwd, !seen.contains(cwd) {
-                seen.insert(cwd)
-                out.append(cwd)
-            }
-        }
-        for t in client.snapshot.threads {
-            if let p = t.repoPath, !seen.contains(p) {
-                seen.insert(p)
-                out.append(p)
-            }
-        }
-        return out
+    private var asks: [ChiefAsk] {
+        let live = client.snapshot.asks(titles: titles)
+        guard let held else { return live }
+        let byId = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return ChiefFreeze.frozen(held: held, live: live.map(\.id)).compactMap { byId[$0] }
     }
 
     var body: some View {
-        ChiefContentFace(
+        ChiefFace(
             snapshot: client.snapshot,
-            selectedProjectKey: controller.chiefProjectKey,
-            connected: client.connected,
+            asks: asks,
+            projectKey: controller.chiefProjectKey,
+            projectName: controller.chiefProjectKey.map { ($0 as NSString).lastPathComponent },
+            link: client.link,
             starting: client.starting,
-            errorMessage: client.lastError,
-            orderedDecisionIds: shownDecisionIds,
-            knownRepos: knownRepos,
-            goalPrompt: $goalPrompt,
-            goalRepo: $goalRepo,
-            goalRuntime: $goalRuntime,
-            runtimeFilter: $runtimeFilter,
-            replyDrafts: $replyDrafts,
-            editingDecisionId: $editingDecisionId,
+            problem: client.problem,
+            busy: client.busy,
+            titles: titles,
+            drafts: $drafts,
             actions: ChiefActions(
-                onToggleMode: { client.setMode($0) },
-                onStartDaemon: { client.startDaemon() },
-                onSelectProject: { controller.chiefProjectKey = $0 },
-                onDispatchGoal: { prompt, projKey, repo, rt in
-                    client.createGoal(prompt: prompt, projectKey: projKey, repoPath: repo, preferredRuntime: rt)
-                },
-                onDispatchGoalBatch: { prompts, projKey, repo, rt in
-                    client.createGoalBatch(prompts: prompts, projectKey: projKey, repoPath: repo, preferredRuntime: rt)
-                },
-                onApproveDecision: { dec in
-                    client.resolveDecision(dec.id, resolution: "approve")
-                },
-                onEditDecision: { dec, reply in
-                    client.resolveDecision(dec.id, resolution: "edit", replyText: reply)
-                },
-                onTakeOverDecision: { dec in
-                    client.resolveDecision(dec.id, resolution: "take_over")
-                    if let tabId = client.snapshot.threads.first(where: { $0.id == dec.threadId })?.knifeTabId {
-                        jumpToTab(tabId)
+                give: { jobs, project, agent in
+                    let text = drafts.job
+                    drafts.job = ""
+                    client.give(jobs, projectKey: project, agent: agent) { took in
+                        if !took, drafts.job.isEmpty { drafts.job = text }
                     }
                 },
-                onOpenWorktreeDecision: { dec in
-                    client.resolveDecision(dec.id, resolution: "open_worktree")
-                },
-                onRetryVerifyDecision: { dec in
-                    client.resolveDecision(dec.id, resolution: "retry_verify")
-                },
-                onDismissDecision: { dec in
-                    client.resolveDecision(dec.id, resolution: "dismissed")
-                },
-                onCreateCombinedPr: { client.createCombinedPr(projectKey: $0) },
-                onOpenIntegration: { client.openProjectIntegration(projectKey: $0) },
-                onSyncIntegration: { client.syncProjectIntegration(projectKey: $0) },
-                onResetIntegration: { client.resetProjectIntegration(projectKey: $0) },
-                onJumpToTab: { jumpToTab($0) },
-                onOpenExternalApp: { appName in
-                    NSWorkspace.shared.launchApplication(appName)
-                },
-                onOpenURL: { url in
-                    NSWorkspace.shared.open(url)
-                },
-                onToggleAutonomy: { thread in
-                    client.setAutonomy(
-                        threadId: thread.id,
-                        autonomy: thread.autonomy == .handsOff ? .auto : .handsOff
-                    )
-                },
-                onInterruptThread: { thread in
-                    client.interruptThread(thread.id)
-                },
-                onOpenAudit: { showAudit = true }
+                act: act,
+                answer: { ask, text in client.answer(ask, text) },
+                choose: { ask, project in client.choose(project, for: ask) },
+                stop: { client.stop($0) },
+                openTab: openTab,
+                openURL: { NSWorkspace.shared.open($0) },
+                combined: { client.combined($0, projectKey: $1) },
+                setMode: { client.setMode($0) },
+                setAutonomy: { client.setAutonomy($0, $1) },
+                showProject: { controller.chiefProjectKey = $0 },
+                start: { client.startDaemon() },
+                hideProblem: { client.problem = nil },
+                showHistory: { showsHistory = true }
             )
         )
         .environment(\.boardScale, theme.textScale)
         .onContinuousHover { phase in
             if case .active = phase { pointer.moved = Date() } else { pointer.moved = .distantPast }
-            settleHold()
+            hold()
         }
         .onAppear {
-            heldDecisionIds = nil
+            held = nil
             client.refresh()
         }
-        .onReceive(tick) { _ in settleHold() }
-        .onChange(of: editingDecisionId) { _, _ in settleHold() }
-        .sheet(isPresented: $showAudit) {
-            ChiefAuditSheet(entries: client.snapshot.recentAudit)
+        .onReceive(tick) { _ in hold() }
+        .onChange(of: drafts) { _, new in Self.kept = new; hold() }
+        .sheet(isPresented: $showsHistory) { ChiefHistory(snapshot: client.snapshot) }
+    }
+
+    private func hold() {
+        let ids = client.snapshot.asks().map(\.id)
+        let writing = ids.contains { !(drafts.answers[$0] ?? "").isEmpty }
+        if writing || Date().timeIntervalSince(pointer.moved) < Self.settle {
+            if held == nil { held = ids }
+        } else if held != nil {
+            held = nil
         }
     }
 
-    private func settleHold() {
-        let shouldHold = editingDecisionId != nil || Date().timeIntervalSince(pointer.moved) < Self.settle
-        if shouldHold {
-            if heldDecisionIds == nil { heldDecisionIds = liveDecisionIds }
-        } else {
-            heldDecisionIds = nil
+    private func act(_ ask: ChiefAsk, _ act: ChiefAsk.Act) {
+        switch act {
+        case .openTab(let id): openTab(id)
+        case .openApp(let name): NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/\(name).app"))
+        case .resolve(let how): client.settle(ask, how)
+        case .choose(let choice): client.answer(ask, choice)
+        case .chooseProject: break // a menu: `choose`
+        case .drop: client.drop(ask)
+        case .stop: if let job = client.snapshot.goals.first(where: { $0.id == ask.goalId }) { client.stop(job) }
         }
     }
 
-    private func jumpToTab(_ tabId: Int) {
+    private func openTab(_ id: Int) {
         controller.showChief = false
         controller.showBoard = false
         UserDefaults.standard.set(false, forKey: "tasksView")
-        if controller.tabs.contains(where: { $0.id == tabId }) {
-            controller.activate(tabId)
-        } else {
-            client.focusThread(
-                client.snapshot.threads.first(where: { $0.knifeTabId == tabId })?.id ?? ""
-            )
+        if controller.tabs.contains(where: { $0.id == id }) {
+            controller.activate(id)
+        } else if let thread = client.snapshot.threads.first(where: { $0.knifeTabId == id }) {
+            client.focusThread(thread.id) // in another window
         }
     }
 }
 
-private struct ChiefAuditSheet: View {
-    let entries: [ChiefAuditEntry]
+/// What Chief did, or while it only watches, would have done.
+struct ChiefHistory: View {
+    let snapshot: ChiefSnapshot
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var theme = AppModel.shared.theme
+
+    private func when(_ d: Date) -> String {
+        d.formatted(Calendar.current.isDateInToday(d) ? .dateTime.hour().minute() : .dateTime.month().day().hour().minute())
+    }
 
     var body: some View {
+        let subject = { (e: ChiefAuditEntry) -> String? in
+            snapshot.goals.first { $0.id == e.goalId }?.asked ?? snapshot.threads.first { $0.id == e.threadId }?.title
+        }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Chief Audit Trail")
-                    .font(ui(14, bold: true))
+                Text("History").font(ui(14, bold: true)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Divider()
-            if entries.isEmpty {
-                Text("No actions logged yet.")
-                    .font(ui(12))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(entries) { entry in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(snapshot.recentAudit.filter { $0.words != nil }) { e in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 8) {
-                                    Text(entry.action)
-                                        .font(ui(11.5, bold: true))
-                                    Text("\(entry.mode.rawValue) · \(entry.outcome)")
-                                        .font(ui(10.5))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text(Date(timeIntervalSince1970: entry.ts / 1000).formatted(date: .omitted, time: .standard))
-                                        .font(ui(10.5).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(entry.reason)
-                                    .font(ui(11.5))
-                                    .foregroundStyle(.primary.opacity(0.9))
+                                Text(e.words ?? "").font(ui(12.5))
+                                if let s = subject(e) { Text(s).font(ui(12)).foregroundStyle(theme.muted).lineLimit(1) }
                             }
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+                            Spacer(minLength: 0)
+                            Text(when(Date(timeIntervalSince1970: e.ts / 1000)))
+                                .font(ui(11.5)).foregroundStyle(theme.muted)
                         }
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
