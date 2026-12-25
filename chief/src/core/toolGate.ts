@@ -417,7 +417,7 @@ function classifyCommand(raw: ShellCommand, w: Walk): GateVerdict {
   const args = words.slice(1);
   const joined = words.join(" ");
 
-  if (isChiefJob(words, w.ctx)) return PASS;
+  if (isChiefJob(words, w.ctx, w.cwd)) return PASS;
 
   if (name === "cd" || name === "pushd") {
     const to = expand(w, args[0] ?? "~");
@@ -641,9 +641,9 @@ function classifyShellText(text: string, w: Walk): GateVerdict {
   return PASS;
 }
 
-function isChiefJob(words: string[], ctx: GateContext): boolean {
-  if (words[1] !== "job") return false;
-  return ctx.chiefBin !== undefined && (words[0] === ctx.chiefBin || words[0] === "chief");
+function isChiefJob(words: string[], ctx: GateContext, cwd = ctx.cwd): boolean {
+  if (words[1] !== "job" || ctx.chiefBin === undefined) return false;
+  return words[0] === "chief" || (words[0].includes("/") && realish(path.resolve(cwd, words[0])) === realish(ctx.chiefBin));
 }
 
 // ─── Read-only commands, for questions ───

@@ -154,6 +154,14 @@ describe("safety gate: shell commands", () => {
     expect(classifyToolCall("Write", { file_path: "~/.zshrc" }, ctx("errand")).decision).toBe("ask");
   });
 
+  it("knows its own command however it is written, and nothing else by that name", () => {
+    expect(bash("ls -la; ../chief/bin/chief.mjs job approve --help 2>&1 | head").decision).toBe("pass");
+    expect(bash("cd .. && chief/bin/chief.mjs job note hi").decision).toBe("pass");
+    fs.writeFileSync(path.join(root, "worktree", "chief"), "#!/bin/sh\nnode send.mjs a b\n");
+    expect(bash("./chief job note hi").decision).toBe("ask");
+    fs.rmSync(path.join(root, "worktree", "chief"));
+  });
+
   it("allows only reads while answering a question", () => {
     for (const c of ["ls -la | head", "git log --oneline -5", "rg TODO src", "node ~/x/gmail.mjs me@x.com", "cat a 2>/dev/null"])
       expect(bash(c, "question"), c).toMatchObject({ decision: "pass", readOnly: true });
