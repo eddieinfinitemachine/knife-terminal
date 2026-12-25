@@ -101,7 +101,7 @@ enum TalkStatus: Equatable {
         case .trouble: return "iCloud isn’t answering. This sends as soon as it does."
         case .signedOut: return "This iPhone isn’t signed in to iCloud. This sends once it is."
         case .sent: return "Sent. Waiting for a Mac."
-        case .nobody(nil): return "No Mac has picked this up yet. It starts when one is awake."
+        case .nobody(nil): return "No Mac has picked this up yet. It starts when one is awake and Knife is taking phone requests."
         case .nobody(let mac?): return "\(Self.capital(mac)) hasn’t picked this up yet. It starts when it’s awake."
         case .working(let mac): return "Working on \(mac)"
         case .asleep(let mac): return "\(Self.capital(mac)) went to sleep. It will carry on when it wakes."

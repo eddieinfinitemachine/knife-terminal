@@ -75,6 +75,13 @@ describe("planning a dictated request", () => {
     }
   });
 
+  it("sorts a dictated new project as an errand, whatever he opens with", () => {
+    const said = "How do you know? I want you to go into my car to make a new project for end of year and year end planning. Check my clot history as well.";
+    expect(planFromWords(said, [])).toMatchObject({ kind: "errand", projectPath: null });
+    expect(planFromWords("How do I make a cake?", []).kind).toBe("question");
+    expect(planPrompt(said, "", [])).toContain("misheard");
+  });
+
   it("keeps the packet small whatever the manifest holds", () => {
     const many = Array.from({ length: 267 }, (_, i) => entry(`project-${i}`, i, { description: "long words ".repeat(200) }));
     const packet = planPrompt("fix it ".repeat(2000), "context ".repeat(2000), rankProjects("fix project 5", many, NOW));

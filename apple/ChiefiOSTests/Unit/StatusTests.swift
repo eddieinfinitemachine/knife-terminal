@@ -21,7 +21,7 @@ final class StatusTests: XCTestCase {
     func testSentThenNobody() {
         XCTAssertEqual(of(state(.sent, age: 89)), .sent)
         XCTAssertEqual(of(state(.sent, age: 90)), .nobody(mac: nil))
-        XCTAssertEqual(TalkStatus.nobody(mac: nil).full, "No Mac has picked this up yet. It starts when one is awake.")
+        XCTAssertEqual(TalkStatus.nobody(mac: nil).full, "No Mac has picked this up yet. It starts when one is awake and Knife is taking phone requests.")
     }
 
     func testWorkingAndAsleep() {

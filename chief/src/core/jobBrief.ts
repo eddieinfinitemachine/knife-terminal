@@ -41,10 +41,10 @@ export function buildBrief(b: BriefInput): string {
     b.kind === "question"
       ? "This is a question. Find the answer and change nothing: only tools that read will run."
       : b.kind === "errand"
-        ? "This is an errand on his Mac, not a code change. Do it, check that it worked, and leave everything else alone."
+        ? "This is an errand on his Mac, not a code change. If he wants a new project, make its folder where his CLAUDE.md says new projects go, and tell him its name. Do it, check that it worked, and leave everything else alone."
         : "This is a code change in your own working copy.";
   return [
-    "Eddie sent this from his phone by voice, so names may be misspelled. He is away from the Mac and cannot see this session.",
+    "Eddie sent this from his phone by voice, so names may be misspelled (Claude, the AI, often arrives as car, clot, cloud or clause). He is away from the Mac and cannot see this session.",
     `Request: ${b.request.trim()}`,
     b.context ? `Earlier in the conversation:\n${b.context}` : "",
     `${kind} ${b.kind === "code" ? "" : where}`.trim(),

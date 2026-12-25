@@ -169,9 +169,12 @@ const ORDERS = /\b(?:please|can you|could you|go ahead and|make sure)\b/i;
 const CHANGES = /\b(?:fix|add|build|implement|refactor|redesign|rename|rewrite|change|remove|update|create|make|improve|migrate|debug|style|restyle|needs?)\b/i;
 const DOES = /\b(?:download|install|send|email|text|reply|order|book|deploy|open|upload|move|print|schedule|clean up|look up|draft)\b/i;
 
+const NEW_PROJECT = /\b(?:make|start|create|set up|begin|open)\b(?:\s+\w+){0,2}\s+(?:new|fresh)\s+(?:project|repo|folder)\b/i;
+
 /** Kind from the words alone. The planner model overrules this when it answers. */
 export function guessKind(text: string): GoalKind {
   const t = text.trim();
+  if (NEW_PROJECT.test(t)) return "errand";
   if ((ASKS.test(t) || t.endsWith("?")) && !ORDERS.test(t)) return "question";
   if (DOES.test(t) && !/^(?:fix|add|build|implement|refactor)/i.test(t)) return "errand";
   return CHANGES.test(t) ? "code" : "errand";
@@ -218,6 +221,9 @@ export function planPrompt(text: string, context: string, cands: ProjectCandidat
     '- "code": change, build or fix something inside one software project.',
     '- "question": he wants to know something. Nothing gets changed.',
     '- "errand": anything else: download, install, look up and act, send, tidy, run something.',
+    "He may open with small talk or a stray question. Sort by what he wants to end up with. If anything is to be made, written or changed, it is not a question.",
+    'Starting a NEW project is an "errand" with project 0 and confidence 1, even when existing projects are mentioned as material for it.',
+    '"Claude" is often misheard as car, clot, cloud, clod or clause.',
     "project: the number of the project it is about, or 0 when it is not about one of these projects. Never guess a project he did not mean.",
     "confidence: 0 to 1, how sure you are about project (0 counts as an answer too).",
     `Request: ${text.slice(0, 1500)}`,
