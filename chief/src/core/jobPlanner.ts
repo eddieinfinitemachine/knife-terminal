@@ -198,6 +198,7 @@ function choicesFrom(cands: ProjectCandidate[]): Array<{ name: string; path: str
 /** A plan from the words alone: used when the model is unavailable, and as the model's fallback for each field. */
 export function planFromWords(text: string, cands: ProjectCandidate[]): JobPlan {
   const kind = guessKind(text);
+  if (NEW_PROJECT.test(text)) return { kind, projectPath: null, projectName: null, runtime: runtimeFromText(text) ?? "claude", confidence: 1, title: titleFrom(text), choices: [] };
   const best = cands[0];
   const second = cands.find((c) => c.path !== best?.path && c.name.toLowerCase() !== best?.name.toLowerCase());
   const named = best !== undefined && best.match >= 0.75;
@@ -221,8 +222,7 @@ export function planPrompt(text: string, context: string, cands: ProjectCandidat
     '- "code": change, build or fix something inside one software project.',
     '- "question": he wants to know something. Nothing gets changed.',
     '- "errand": anything else: download, install, look up and act, send, tidy, run something.',
-    "He may open with small talk or a stray question. Sort by what he wants to end up with. If anything is to be made, written or changed, it is not a question.",
-    'Starting a NEW project is an "errand" with project 0 and confidence 1, even when existing projects are mentioned as material for it.',
+    "He may open with small talk or a stray question: sort by what he wants to end up with.",
     '"Claude" is often misheard as car, clot, cloud, clod or clause.',
     "project: the number of the project it is about, or 0 when it is not about one of these projects. Never guess a project he did not mean.",
     "confidence: 0 to 1, how sure you are about project (0 counts as an answer too).",
@@ -245,6 +245,9 @@ export function planPrompt(text: string, context: string, cands: ProjectCandidat
 /** Reads the model's answer. Only projects from the list we sent are ever accepted. */
 export function planFromAnswer(obj: Record<string, unknown>, text: string, cands: ProjectCandidate[]): JobPlan {
   const words = planFromWords(text, cands);
+  const title = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim().slice(0, 60) : words.title;
+  // A new project belongs to none of the listed ones, and the model tends to pick the nearest
+  if (NEW_PROJECT.test(text)) return { ...words, title };
   const kind = obj.kind === "code" || obj.kind === "question" || obj.kind === "errand" ? obj.kind : words.kind;
   const n = Number(obj.project);
   if (!Number.isInteger(n) || n < 0 || n > cands.length) return { ...words, kind };
@@ -260,7 +263,7 @@ export function planFromAnswer(obj: Record<string, unknown>, text: string, cands
     projectName: project?.name ?? null,
     runtime: words.runtime,
     confidence: stated,
-    title: typeof obj.title === "string" && obj.title.trim() ? obj.title.trim().slice(0, 60) : words.title,
+    title,
     choices: choicesFrom([...(project ? [project] : []), ...maybe, ...cands]),
   };
 }

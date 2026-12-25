@@ -78,6 +78,10 @@ describe("planning a dictated request", () => {
   it("sorts a dictated new project as an errand, whatever he opens with", () => {
     const said = "How do you know? I want you to go into my car to make a new project for end of year and year end planning. Check my clot history as well.";
     expect(planFromWords(said, [])).toMatchObject({ kind: "errand", projectPath: null });
+    const near = [{ name: "personal-os", path: "/p", lastTouched: 1, match: 0.2, rank: 0.4 }];
+    const plan = planFromAnswer({ kind: "code", project: 1, confidence: 0.45, title: "Year-end review" }, said, near);
+    expect(plan).toMatchObject({ kind: "errand", projectPath: null, title: "Year-end review" });
+    expect(mustAskWhichProject(plan)).toBe(false);
     expect(planFromWords("How do I make a cake?", []).kind).toBe("question");
     expect(planPrompt(said, "", [])).toContain("misheard");
   });
