@@ -888,9 +888,11 @@ Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktree
 
 - [x] 0. Snapshot of the uncommitted knife-2 work + Chief on `chief-phone`; bundle in `~/Library/Application Support/Knife Terminal/`
 - [x] 0b. Spec, shared model `ChiefTalk.swift` + tests
-- [ ] 1. Chief daemon: `jobs` mode, question + errand kinds, `job.*` socket calls, `chief job` CLI, repeat collision alerts stopped
+- [x] 1. (214 tests; live run with a real Chief and agent, iCloud faked) Chief daemon: `jobs` mode, question + errand kinds, `job.*` socket calls, `chief job` CLI, repeat collision alerts stopped
 - [x] 2. Mac bridge in Knife: iCloud ↔ chief.sock, claim, lease, freshness, roles (merged; 158 KnifeKit tests; fakes only, real iCloud still to prove)
-- [ ] 3. iPhone app `Chief`: record, threads, approvals, notifications
+- [x] 3. iPhone app `Chief`: record, threads, approvals, notifications (merged; 50 unit tests, 2 skipped; runs in the "Chief iPhone" simulator, `-ChiefDemo home` for sample data)
+- [ ] 3b. Sign for the real iPhone: Xcode here has no Apple account signed in, and com.zelig.chief has no profile yet. Eddie signs in, then `make install-chief-ios`
+- [ ] 3c. Knife's Chief screen: Eddie, 2026-12-25: "this is confusing", "i have no idea what they want me to do". Being redone on `chief-phone-mac`; show him before installing
 - [x] 4. Eddie said yes 2026-12-25, once the tests pass: chief.sqlite columns + `job_events`, iCloud `ChiefZone` types. Copy the database file first. Still to ask: replacing Knife on the MacBook, anything on the mini
 - [ ] 5. Install on the MacBook, `jobs` mode, five real requests from the phone
 - [ ] 6. Mini: Knife signed for the Zelig iCloud container + Chief as `backup`; test with the MacBook asleep
