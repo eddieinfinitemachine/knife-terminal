@@ -14,6 +14,7 @@ enum DemoData {
         return -1
     }
     static var showTerminal: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoTerminal") }
+    static var altScreen: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoAltScreen") }
     static var showUsage: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoUsage") }
     static var showNewRequest: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoNewRequest") }
     static var showSettings: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoSettings") }
@@ -42,49 +43,141 @@ enum DemoData {
     ]
 
     static let tabs: [MirroredTab] = [
+        // Active — input needed (green)
         MirroredTab(
             id: "demo-1", tabId: 1,
-            title: "Soften Day/Night Terminator Shader",
-            emoji: "🌍",
-            cwd: "/Users/me/GitHub/earth-clock",
+            title: "im-creative-library | Creative library iPhone installation",
+            emoji: "🍜",
+            cwd: "/Users/me/Code/active/im-creative-library",
             order: 0, cols: 120, rows: 34,
-            working: true, attention: false,
-            styled: terminalScreen.encoded(),
-            chat: ChatTranscript.encode(chat) ?? Data(),
-            updatedAt: Date().addingTimeInterval(-8)
-        ),
-        MirroredTab(
-            id: "demo-2", tabId: 2,
-            title: "Ship iOS Usage Limits Sheet",
-            emoji: "🔪",
-            cwd: "/Users/me/GitHub/knife-terminal",
-            order: 1, cols: 120, rows: 34,
             working: false, attention: true,
             styled: terminalScreen.encoded(),
             chat: ChatTranscript.encode(attentionChat) ?? Data(),
-            updatedAt: Date().addingTimeInterval(-140)
+            updatedAt: Date().addingTimeInterval(-35)
         ),
         MirroredTab(
+            id: "demo-2", tabId: 2,
+            title: "im-creative-library | Reviewing Screenshot Image Error",
+            emoji: "🍜",
+            cwd: "/Users/me/Code/active/im-creative-library",
+            order: 1, cols: 120, rows: 34,
+            working: false, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: ChatTranscript.encode(chat) ?? Data(),
+            updatedAt: Date().addingTimeInterval(-180)
+        ),
+        // Active — working (blue pulsing)
+        MirroredTab(
             id: "demo-3", tabId: 3,
-            title: "Run Staging Migration Check",
-            emoji: "🗄️",
-            cwd: "/Users/me/GitHub/crm-backend",
+            title: "job: Download this skill https://x.com/ibelic",
+            emoji: "❄️",
+            cwd: "/Users/me/.knife/jobs",
             order: 2, cols: 120, rows: 34,
-            working: false, attention: true,
-            styled: permissionTerminalScreen.encoded(),
-            chat: ChatTranscript.encode(permissionChat) ?? Data(),
-            updatedAt: Date().addingTimeInterval(-42)
+            working: true, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: ChatTranscript.encode(chat) ?? Data(),
+            updatedAt: Date().addingTimeInterval(-12)
         ),
         MirroredTab(
             id: "demo-4", tabId: 4,
-            title: "Sensor Board Calibration",
-            emoji: "⚡️",
-            cwd: "/Users/me/GitHub/sensor-board",
+            title: "job: Install the creative library on my iPhone",
+            emoji: "❄️",
+            cwd: "/Users/me/.knife/jobs",
             order: 3, cols: 120, rows: 34,
+            working: true, attention: false,
+            styled: permissionTerminalScreen.encoded(),
+            chat: ChatTranscript.encode(permissionChat) ?? Data(),
+            updatedAt: Date().addingTimeInterval(-48)
+        ),
+        // Active — idle (gray)
+        MirroredTab(
+            id: "demo-5", tabId: 5,
+            title: "knife-terminal | iOS App Redesign Improvement",
+            emoji: "🔪",
+            cwd: "/Users/me/Code/experiments/knife-terminal",
+            order: 4, cols: 120, rows: 34,
+            working: false, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: ChatTranscript.encode(chat) ?? Data(),
+            updatedAt: Date().addingTimeInterval(-90)
+        ),
+        MirroredTab(
+            id: "demo-6", tabId: 6,
+            title: "infinite-machine-crm | Chatbox UI Redesign Analysis",
+            emoji: "∞",
+            cwd: "/Users/me/Code/active/infinite-machine-crm",
+            order: 5, cols: 120, rows: 34,
+            working: false, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: Data(),
+            updatedAt: Date().addingTimeInterval(-1200)
+        ),
+        MirroredTab(
+            id: "demo-7", tabId: 7,
+            title: "can-you-start-a-claude-code | EPUB Reader App Development",
+            emoji: "🤖",
+            cwd: "/Users/me/Documents/Codex/can-you-start-a-claude-code",
+            order: 6, cols: 120, rows: 34,
             working: false, attention: false,
             styled: terminalScreen.encoded(),
             chat: Data(),
             updatedAt: Date().addingTimeInterval(-2400)
+        ),
+        MirroredTab(
+            id: "demo-8", tabId: 8,
+            title: "can-you-start-a-claude-code | Shopify Wholesale Portal Development",
+            emoji: "🤖",
+            cwd: "/Users/me/Documents/Codex/can-you-start-a-claude-code",
+            order: 7, cols: 120, rows: 34,
+            working: false, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: Data(),
+            updatedAt: Date().addingTimeInterval(-5400)
+        ),
+        MirroredTab(
+            id: "demo-9", tabId: 9,
+            title: "ec-pad | Modern Software Design Guidelines Review",
+            emoji: "🌲",
+            cwd: "/Users/me/Code/active/ec-pad",
+            order: 8, cols: 120, rows: 34,
+            working: false, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: Data(),
+            updatedAt: Date().addingTimeInterval(-9200)
+        ),
+        // Dormant (>= 24h idle — hollow gray rings with 1d/2d/3d age)
+        MirroredTab(
+            id: "demo-10", tabId: 10,
+            title: "can-you-start-a-claude-code | Spotify MCP Setup Guide",
+            emoji: "🤖",
+            cwd: "/Users/me/Documents/Codex/can-you-start-a-claude-code",
+            order: 9, cols: 120, rows: 34,
+            working: false, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: Data(),
+            updatedAt: Date().addingTimeInterval(-36 * 3600)
+        ),
+        MirroredTab(
+            id: "demo-11", tabId: 11,
+            title: "can-you-start-a-claude-code | Subscription monthly tracker run",
+            emoji: "🤖",
+            cwd: "/Users/me/Documents/Codex/can-you-start-a-claude-code",
+            order: 10, cols: 120, rows: 34,
+            working: false, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: Data(),
+            updatedAt: Date().addingTimeInterval(-54 * 3600)
+        ),
+        MirroredTab(
+            id: "demo-12", tabId: 12,
+            title: "can-you-start-a-claude-code | Infinite Machine Tools Database Design",
+            emoji: "🤖",
+            cwd: "/Users/me/Documents/Codex/can-you-start-a-claude-code",
+            order: 11, cols: 120, rows: 34,
+            working: false, attention: false,
+            styled: terminalScreen.encoded(),
+            chat: Data(),
+            updatedAt: Date().addingTimeInterval(-78 * 3600)
         ),
     ]
 
@@ -212,7 +305,26 @@ enum DemoData {
             TermRun(t: "wk ", s: dim), TermRun(t: "█████████░ 88% "), TermRun(t: "(3d) ", s: dim),
             TermRun(t: "Fable ", s: dim), TermRun(t: "██████░░░░ 61% "), TermRun(t: "(4d16h)", s: dim),
         ])
-        return StyledScreen(lines: lines)
+        var scrollback: [[TermRun]] = []
+        if !altScreen {
+            scrollback.append([TermRun(t: "eddie@EC-MBP earth-clock % git status -sb", s: dim)])
+            scrollback.append([TermRun(t: "## main...origin/main")])
+            scrollback.append([TermRun(t: " M Sources/EarthView.swift")])
+            scrollback.append([TermRun(t: " M Shaders/Terminator.metal")])
+            scrollback.append([])
+            for i in 1...24 {
+                scrollback.append([
+                    TermRun(t: "  [\(String(format: "%02d", i))] ", s: dim),
+                    TermRun(t: "Compiled shader pass \(i) — 0 warnings, 0.84 ms GPU"),
+                ])
+            }
+            scrollback.append([])
+        }
+        return StyledScreen(
+            lines: lines,
+            scrollback: scrollback.isEmpty ? nil : scrollback,
+            altScreen: altScreen ? true : nil
+        )
     }
 
     static var permissionTerminalScreen: StyledScreen {

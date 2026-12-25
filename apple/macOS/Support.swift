@@ -133,6 +133,10 @@ enum HooksInstaller {
     // Codex CLI reads the same hook format from ~/.codex/hooks.json (no Notification/TaskCompleted events)
     static let codexEvents = ["Stop", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "SessionEnd"]
     static var settingsPath: String { Instance.claudeDir + "/settings.json" }
+    static var allClaudeSettingsPaths: [String] {
+        var seen: Set<String> = []
+        return ([settingsPath] + ClaudeAccounts.allDirs().map { $0.filesDir + "/settings.json" }).filter { seen.insert($0).inserted }
+    }
     static var codexPath: String { (NSHomeDirectory() as NSString).appendingPathComponent(".codex/hooks.json") }
     /// Antigravity CLI (agy): one hooks.json for the CLI and its backend, in agy's own schema (AgentHook).
     static var agyDir: String { (NSHomeDirectory() as NSString).appendingPathComponent(".gemini/config") }
@@ -144,7 +148,8 @@ enum HooksInstaller {
     }
 
     static func installed() -> Bool {
-        installed(at: settingsPath, events: events) && installed(at: codexPath, events: codexEvents) && agyInstalled()
+        allClaudeSettingsPaths.allSatisfy { installed(at: $0, events: events) }
+            && installed(at: codexPath, events: codexEvents) && agyInstalled()
     }
 
     private static func agyInstalled() -> Bool {
@@ -167,8 +172,10 @@ enum HooksInstaller {
     @MainActor
     static func upgrade() {
         guard let s = try? String(contentsOfFile: settingsPath, encoding: .utf8), s.contains("knife-terminal.sock") else { return }
-        if !installed(at: settingsPath, events: events) || hasLegacy(at: settingsPath) {
-            _ = write(to: settingsPath, quiet: true) { merged($0, events: events, hookCmd: hookCmd) } // at launch: a file we can't parse is skipped silently
+        for path in allClaudeSettingsPaths {
+            if !installed(at: path, events: events) || hasLegacy(at: path) {
+                _ = write(to: path, quiet: true) { merged($0, events: events, hookCmd: hookCmd) }
+            }
         }
         if !agyInstalled() { _ = write(to: agyPath, quiet: true) { AgentHook.agyMerged($0, command: hookCmd) } }
     }
@@ -210,7 +217,7 @@ enum HooksInstaller {
         alert.addButton(withTitle: "Install")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
-        return write(to: settingsPath) { merged($0, events: events, hookCmd: hookCmd) }
+        return allClaudeSettingsPaths.allSatisfy({ write(to: $0) { merged($0, events: events, hookCmd: hookCmd) } })
             && write(to: codexPath) { merged($0, events: codexEvents, hookCmd: hookCmd) }
             && (!agy || write(to: agyPath) { AgentHook.agyMerged($0, command: hookCmd) })
     }
@@ -469,16 +476,17 @@ enum Projects {
 
     /// `extraRoots`: folders added from disk; by default the saved ones.
     static func list(extraRoots: [String]? = nil) -> [Project] {
-        let home = NSHomeDirectory()
         let fm = FileManager.default
-        let projDir = Instance.claudeDir + "/projects"
+        let acctDirs = ClaudeAccounts.allDirs()
         let touched = UserDefaults.standard.dictionary(forKey: touchKey) as? [String: Double] ?? [:]
 
         var paths = Set<String>()
-        if let data = fm.contents(atPath: Instance.claudeJSON),
-           let cfg = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let projects = cfg["projects"] as? [String: Any] {
-            paths.formUnion(projects.keys)
+        for acct in acctDirs {
+            if let data = fm.contents(atPath: acct.claudeJSON),
+               let cfg = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let projects = cfg["projects"] as? [String: Any] {
+                paths.formUnion(projects.keys)
+            }
         }
         for base in builtInRoots + (extraRoots ?? loadMeta().roots ?? []) {
             for name in (try? fm.contentsOfDirectory(atPath: base)) ?? [] where !name.hasPrefix(".") {
@@ -487,21 +495,19 @@ enum Projects {
         }
 
         return paths
-            .filter { !$0.contains("/.claude-worktrees/") && !$0.contains("/.knife/") && fm.fileExists(atPath: $0) }
+            .filter { !$0.contains("/.claude-worktrees/") && !$0.contains("/.claude/worktrees/") && !$0.contains("/.knife/") && fm.fileExists(atPath: $0) }
             .compactMap { p -> Project? in
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue else { return nil }
-                let enc = (projDir as NSString).appendingPathComponent(encode(p))
-                // most recently used from Knife (opened or switched to); a project never
-                // touched here falls back to its newest transcript (appends bump file
-                // mtime, not the dir's), so a busy background session can't outrank
-                // the one you just used
                 var t: TimeInterval = 0
                 if let k = touched[p] { t = k } else {
-                    for f in (try? fm.contentsOfDirectory(atPath: enc)) ?? [] {
-                        if let a = try? fm.attributesOfItem(atPath: (enc as NSString).appendingPathComponent(f)),
-                           let m = a[.modificationDate] as? Date {
-                            t = max(t, m.timeIntervalSince1970)
+                    for acct in acctDirs {
+                        let enc = (acct.filesDir + "/projects" as NSString).appendingPathComponent(encode(p))
+                        for f in (try? fm.contentsOfDirectory(atPath: enc)) ?? [] {
+                            if let a = try? fm.attributesOfItem(atPath: (enc as NSString).appendingPathComponent(f)),
+                               let m = a[.modificationDate] as? Date {
+                                t = max(t, m.timeIntervalSince1970)
+                            }
                         }
                     }
                 }
@@ -573,10 +579,11 @@ enum Agent: String, CaseIterable {
 }
 
 extension Agent {
-    /// The contents of a `bash '…/launch/tab-N-stamp.sh'` launcher command, so its agents and mode can be read back.
+    /// The contents of a `bash …/launch/tab-N-stamp.sh` launcher command (quoted or unquoted), so its agents and mode can be read back.
     static func launcherBody(_ cmd: String) -> String? {
-        guard let m = cmd.range(of: "'[^']*/launch/tab-[^']*\\.sh'", options: .regularExpression) else { return nil }
-        return try? String(contentsOfFile: String(cmd[m].dropFirst().dropLast()), encoding: .utf8)
+        guard let m = cmd.range(of: "'?[^'\\s]*/launch/tab-[^'\\s]*\\.sh'?", options: .regularExpression) else { return nil }
+        let path = String(cmd[m]).trimmingCharacters(in: CharacterSet(charactersIn: "'"))
+        return try? String(contentsOfFile: path, encoding: .utf8)
     }
     /// The agents a tab's launch command runs: "claude -c" → [claude]; the debate script's first argument → its list.
     static func detect(_ cmd: String?) -> [Agent] {
@@ -587,8 +594,32 @@ extension Agent {
             let list = cmd[m].split(whereSeparator: { $0 == " " || $0 == "'" }).last.map(String.init) ?? ""
             return list.split(separator: ",").compactMap { Agent(rawValue: String($0)) }
         }
-        guard let first = cmd.split(separator: " ").first, let a = Agent(rawValue: String(first)) else { return [] }
+        guard let first = cmd.split(separator: " ").first else { return [] }
+        let words = cmd.split(separator: " ").map(String.init)
+        if first == "clauto"
+            || (first.hasPrefix("CLAUDE_CONFIG_DIR=") && words.dropFirst().first == "claude")
+            || (first == "env" && words.contains("claude"))
+            || (first == "python3" && words.contains(where: { $0.hasSuffix("/clauto.py") })) {
+            return [.claude]
+        }
+        guard let a = Agent(rawValue: String(first)) else { return [] }
         return [a]
+    }
+    /// The persistent debate/event directory exported by a multi-agent tab's launcher script.
+    static func debateDir(_ cmd: String?) -> String? {
+        guard let cmd, let body = launcherBody(cmd) else { return nil }
+        for line in body.components(separatedBy: .newlines) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard t.hasPrefix("export KNIFE_DEBATE_DIR=") else { continue }
+            var val = String(t.dropFirst("export KNIFE_DEBATE_DIR=".count)).trimmingCharacters(in: .whitespaces)
+            if val.hasPrefix("'"), val.hasSuffix("'"), val.count >= 2 {
+                val = String(val.dropFirst().dropLast()).replacingOccurrences(of: "'\\''", with: "'")
+            } else if val.hasPrefix("\""), val.hasSuffix("\""), val.count >= 2 {
+                val = String(val.dropFirst().dropLast())
+            }
+            return val.isEmpty ? nil : val
+        }
+        return nil
     }
 }
 
@@ -597,16 +628,18 @@ extension String {
     var isSessionId: Bool { range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil }
 }
 
-/// What several agents in one tab do with each prompt: Auto decides per prompt (usually one agent is enough),
-/// or they always argue to one answer, or always split the work and build it.
+/// What several agents in one tab do with each prompt: Auto decides per prompt (solo, pair, debate,
+/// or together), Pair builds with one and reviews the git diff with the other, Debate argues to one
+/// plan first, or Together splits into parallel waves on disjoint files.
 enum TeamMode: String, CaseIterable {
-    case auto, debate, together
-    var label: String { ["auto": "Auto", "debate": "Debate", "together": "Work together"][rawValue] ?? rawValue }
+    case auto, pair, debate, together
+    var label: String { ["auto": "Auto", "pair": "Build + Review", "debate": "Debate", "together": "Work together"][rawValue] ?? rawValue }
     var blurb: String {
         switch self {
-        case .auto: return "decides per prompt: one agent, a debate, or working together"
-        case .debate: return "always: propose, cross-check, agree on one answer"
-        case .together: return "always: split the work, build it in turn, review it"
+        case .auto: return "decides per prompt: solo, build + review, debate, or waves"
+        case .pair: return "one builds, peer reviews the git diff and loops until clean"
+        case .debate: return "propose, cross-check, merge a plan, then apply or pair"
+        case .together: return "split into parallel waves on disjoint files, then review the diff"
         }
     }
 }

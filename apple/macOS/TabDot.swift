@@ -5,11 +5,11 @@ import Foundation
 
 /// What a row's dot says. Declared loudest first: a folded header shows its loudest tab's.
 enum TabDot: Int, Comparable {
-    case needsInput        // bright green, 8 pt: waiting for you (or finished while you were elsewhere)
-    case working           // green, pulsing
-    case backgroundAgents  // blue: sub-agents still running after the turn ended
+    case needsInput        // bright green, 8 pt: waiting for you (or finished while you were elsewhere); the only green
+    case working           // blue, pulsing
+    case backgroundAgents  // drawn as working (blue, pulsing): sub-agents still running after the turn ended
     case backgroundShell   // yellow: a background shell command still running (the row's help lists them)
-    case idle              // faded green: an agent tab with nothing going on
+    case idle              // grey, filled: an agent tab with nothing going on
     case dormant           // a 1 pt grey ring: an agent tab not touched in a day
     case none              // a plain shell: no dot
 

@@ -7,15 +7,20 @@ struct SessionListView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     private var palette: KnifePalette { .resolve(scheme, contrast: contrast) }
 
+    @State private var now = Date()
     @State private var query = ""
-    /// tab id → (isTool, preview text); rebuilt only when `store.tabs` changes.
-    @State private var snippets: [String: (isTool: Bool, text: String)] = [:]
+    /// tab id → searchable chat text; rebuilt only when `store.tabs` changes.
+    @State private var searchSnippets: [String: String] = [:]
     @AppStorage(MirrorStore.alertsKey) private var pushAlerts = false
+    @AppStorage(SessionGrouping.foldsKey) private var foldedRaw = ""
     /// Persisted across relaunches and live iPhone Duo compact ↔ regular fold transitions.
     @SceneStorage("knife.selectedSession") private var selected: String?
     @State private var columns = NavigationSplitViewVisibility.all
+    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     @State private var showNewRequest = false
     @State private var showSettings = false
     @State private var confirmCloseTab: MirroredTab?
@@ -24,49 +29,28 @@ struct SessionListView: View {
 
     private var filteredTabs: [MirroredTab] {
         guard !q.isEmpty else { return store.tabs }
-        return store.tabs.filter {
-            $0.title.lowercased().contains(q)
-                || ($0.cwd ?? "").lowercased().contains(q)
-                || (snippets[$0.id]?.text.lowercased().contains(q) ?? false)
+        let projects = store.projects
+        return store.tabs.filter { tab in
+            tab.title.lowercased().contains(q)
+                || (tab.cwd ?? "").lowercased().contains(q)
+                || SessionGrouping.repoInfo(for: tab, projects: projects).name.lowercased().contains(q)
+                || (searchSnippets[tab.id]?.lowercased().contains(q) ?? false)
         }
     }
 
+    private var tiers: [SessionTierSection] {
+        SessionGrouping.buildTiers(tabs: filteredTabs, projects: store.projects, now: now)
+    }
+
     private var closedProjects: [ProjectRef] {
-        let closed = store.projects.filter { p in !store.tabs.contains { $0.cwd == p.path } }
+        let projects = store.projects
+        let openPaths = Set(store.tabs.compactMap { SessionGrouping.repoInfo(for: $0, projects: projects).path })
+        let closed = projects.filter { !openPaths.contains($0.path) }
         guard !q.isEmpty else { return closed }
         return closed.filter {
             $0.name.lowercased().contains(q)
                 || $0.path.lowercased().contains(q)
                 || ($0.description?.lowercased().contains(q) ?? false)
-        }
-    }
-
-    // ─── Urgency Grouping: sessions that need you first ───
-
-    private enum SessionGroup: String, CaseIterable {
-        case needsYou = "Needs You"
-        case working = "Working"
-        case idle = "Idle"
-
-        var symbol: String {
-            switch self {
-            case .needsYou: return "exclamationmark.circle.fill"
-            case .working: return "bolt.fill"
-            case .idle: return "moon.fill"
-            }
-        }
-    }
-
-    private func group(of tab: MirroredTab) -> SessionGroup {
-        tab.attention ? .needsYou : (tab.working ? .working : .idle)
-    }
-
-    private var grouped: [(SessionGroup, [MirroredTab])] {
-        SessionGroup.allCases.compactMap { g in
-            let rows = filteredTabs
-                .filter { group(of: $0) == g }
-                .sorted { $0.updatedAt != $1.updatedAt ? $0.updatedAt > $1.updatedAt : $0.order < $1.order }
-            return rows.isEmpty ? nil : (g, rows)
         }
     }
 
@@ -80,14 +64,15 @@ struct SessionListView: View {
 
     var body: some View {
         // Pure size-class adaptive split view (no orientation hacks):
-        // - Compact (iPhone portrait, Duo outer 466×678, Split View half): single-column stack
+        // - Compact (iPhone portrait, Duo outer 466×678, Split View half): single-column push
         // - Regular (Duo inner portrait 669×951, Duo inner landscape, iPad): 2-pane sidebar + detail
-        NavigationSplitView(columnVisibility: $columns) {
+        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
             sidebarContent
-                .navigationSplitViewColumnWidth(min: 250, ideal: 280, max: 330)
+                .navigationSplitViewColumnWidth(min: 260, ideal: 295, max: 350)
         } detail: {
             if let selected {
                 SessionDetailView(tabRecordName: selected)
+                    .id(selected)
             } else {
                 emptyDetailView
             }
@@ -98,11 +83,32 @@ struct SessionListView: View {
             configureDemoLaunchIfNeeded()
             autoSelectIfRegular()
             rebuildSnippets(store.tabs)
+            store.setViewing(selected)
+        }
+        .onChange(of: store.openRequest, initial: true) { _, id in
+            guard let id else { return }
+            selected = id
+            compactColumn = .detail
+            store.setViewing(id)
+            store.openRequest = nil
         }
         .onChange(of: hSize) { _, newSize in
-            if newSize == .regular { autoSelectIfRegular() }
+            if newSize == .regular {
+                autoSelectIfRegular()
+            } else if selected != nil && compactColumn != .detail {
+                // Keep sidebar when user was already browsing sidebar; detail stays detail when folded from detail.
+            }
+        }
+        .onChange(of: selected) { _, newSelection in
+            store.setViewing(newSelection)
+            let revealed = SessionGrouping.revealing(tabId: newSelection, in: tiers, folded: foldedRaw)
+            if revealed != foldedRaw { foldedRaw = revealed }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { now = Date() }
         }
         .onReceive(store.$tabs) { tabs in
+            now = Date()
             rebuildSnippets(tabs)
             if hSize == .regular { autoSelectIfRegular(in: tabs) }
         }
@@ -136,121 +142,211 @@ struct SessionListView: View {
     }
 
     private var sidebarContent: some View {
-        List(selection: $selected) {
-            if showStatusBanner {
-                Section {
-                    statusBanner
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
-            }
+        let currentTiers = tiers
+        let showTierHeaders = SessionGrouping.showsTierHeaders(currentTiers)
+        let folded = q.isEmpty ? SessionGrouping.foldedSet(foldedRaw) : Set<String>()
+        let projectsSectionNumber: Int? = showTierHeaders ? (currentTiers.count + 1) : nil
+        let activeMachines = Set(store.tabs.compactMap { TabIds.machine(of: $0.tabId, among: store.machines) })
+        let showMachineBadge = activeMachines.count > 1
 
+        return List {
             if !store.hasCompletedInitialSync && store.tabs.isEmpty {
-                skeletonSection
+                skeletonRows
             } else if !q.isEmpty && filteredTabs.isEmpty && closedProjects.isEmpty {
-                Section {
-                    ContentUnavailableView.search(text: query)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
+                ContentUnavailableView.search(text: query)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+                    .zachListRow()
             } else {
+                if !filteredTabs.isEmpty {
+                    ZachDotKeyView(palette: palette)
+                        .zachListRow()
+                }
+
                 if store.tabs.isEmpty {
-                    emptySessionsSection
+                    emptySessionsRow
                 } else {
-                    ForEach(grouped, id: \.0) { group, rows in
-                        Section {
-                            ForEach(rows) { tab in
-                                NavigationLink(value: tab.id) {
-                                    SessionRow(
-                                        tab: tab,
-                                        repo: repo(of: tab),
-                                        snippet: snippets[tab.id],
-                                        machine: store.machines.count > 1 ? TabIds.machine(of: tab.tabId, among: store.machines) : nil,
-                                        isSelected: hSize == .regular && selected == tab.id,
-                                        palette: palette
-                                    )
-                                }
-                                .adaptiveRowBackground(regular: hSize == .regular, color: palette.canvas)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: !tab.working) {
-                                    Button(role: .destructive) {
-                                        requestClose(tab)
-                                    } label: {
-                                        Label(tab.share == nil ? "Close" : "Leave",
-                                              systemImage: tab.share == nil ? "xmark.circle" : "rectangle.portrait.and.arrow.right")
+                    ForEach(Array(currentTiers.enumerated()), id: \.element.id) { tierIdx, tierSection in
+                        let tierFolded = showTierHeaders && folded.contains(tierSection.tier.foldKey)
+
+                        if showTierHeaders {
+                            ZachTierHeaderRow(
+                                number: tierIdx + 1,
+                                title: tierSection.tier.title,
+                                count: tierSection.totalCount,
+                                folded: tierFolded,
+                                foldedDot: tierFolded ? tierSection.headerDot : nil,
+                                isFirst: tierIdx == 0,
+                                palette: palette,
+                                onToggle: { toggleFold(tierSection.tier.foldKey) }
+                            )
+                            .contextMenu { foldAllMenu(tiers: currentTiers) }
+                            .zachListRow()
+                        }
+
+                        if !tierFolded {
+                            ForEach(Array(tierSection.repos.enumerated()), id: \.element.id) { repoIdx, group in
+                                let groupFolded = folded.contains(group.id)
+                                let isPendingOpen = group.repo.path.map { store.pendingOpens.contains($0) } ?? false
+
+                                ZachRepoHeaderRow(
+                                    group: group,
+                                    folded: groupFolded,
+                                    underTier: showTierHeaders && repoIdx == 0,
+                                    pendingOpen: isPendingOpen,
+                                    palette: palette,
+                                    onToggle: { toggleFold(group.id) },
+                                    onOpen: (group.repo.name == "jobs" ? nil : group.repo.path).map { path in
+                                        { agent in store.openPath(path, name: group.repo.name, agent: agent) }
                                     }
-                                }
+                                )
                                 .contextMenu {
-                                    Button {
-                                        store.uiState(for: tab.id).showTerminal = false
-                                        selected = tab.id
-                                    } label: {
-                                        Label("Open in Chat", systemImage: "bubble.left.and.text.bubble.right")
+                                    if group.repo.name != "jobs", let path = group.repo.path {
+                                        Button {
+                                            store.openPath(path, name: group.repo.name, agent: "agy")
+                                        } label: {
+                                            Label("New Antigravity Session", systemImage: "command")
+                                        }
+                                        Button {
+                                            store.openPath(path, name: group.repo.name, agent: "claude")
+                                        } label: {
+                                            Label("New Claude Code Session", systemImage: "terminal")
+                                        }
+                                        Button {
+                                            store.openPath(path, name: group.repo.name, agent: "codex")
+                                        } label: {
+                                            Label("New Codex Session", systemImage: "chevron.left.forwardslash.chevron.right")
+                                        }
+                                        Divider()
                                     }
-                                    Button {
-                                        store.uiState(for: tab.id).showTerminal = true
-                                        selected = tab.id
-                                    } label: {
-                                        Label("Open in Terminal", systemImage: "apple.terminal")
-                                    }
-                                    Divider()
-                                    Button(role: .destructive) {
-                                        requestClose(tab)
-                                    } label: {
-                                        Label(tab.share == nil ? "Close Session" : "Leave Session",
-                                              systemImage: tab.share == nil ? "xmark.circle" : "rectangle.portrait.and.arrow.right")
+                                    foldAllMenu(tiers: currentTiers)
+                                }
+                                .zachListRow()
+
+                                if !groupFolded {
+                                    ForEach(group.tabs) { tab in
+                                        let isActiveBar = hSize == .regular && selected == tab.id
+                                        let dot = SessionDotKind.of(tab: tab, tier: tierSection.tier)
+                                        let machine = showMachineBadge
+                                            ? TabIds.machine(of: tab.tabId, among: store.machines)
+                                            : nil
+
+                                        ZachSessionRow(
+                                            tab: tab,
+                                            displayTitle: SessionGrouping.rowTitle(for: tab, groupName: group.repo.name),
+                                            repoName: group.repo.name,
+                                            dot: dot,
+                                            dormant: tierSection.tier == .dormant,
+                                            machine: machine,
+                                            isSelected: isActiveBar,
+                                            palette: palette,
+                                            onSelect: { select(tab) }
+                                        )
+                                        .zachListRow()
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: !tab.working) {
+                                            Button(role: .destructive) {
+                                                requestClose(tab)
+                                            } label: {
+                                                Label(tab.share == nil ? "Close" : "Leave",
+                                                      systemImage: tab.share == nil ? "xmark.circle" : "rectangle.portrait.and.arrow.right")
+                                            }
+                                        }
+                                        .contextMenu {
+                                            Button {
+                                                store.uiState(for: tab.id).showTerminal = false
+                                                select(tab)
+                                            } label: {
+                                                Label("Open in Chat", systemImage: "bubble.left.and.text.bubble.right")
+                                            }
+                                            Button {
+                                                store.uiState(for: tab.id).showTerminal = true
+                                                select(tab)
+                                            } label: {
+                                                Label("Open in Terminal", systemImage: "apple.terminal")
+                                            }
+                                            Divider()
+                                            Button(role: .destructive) {
+                                                requestClose(tab)
+                                            } label: {
+                                                Label(tab.share == nil ? "Close Session" : "Leave Session",
+                                                      systemImage: tab.share == nil ? "xmark.circle" : "rectangle.portrait.and.arrow.right")
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        } header: {
-                            sectionHeader(group: group, count: rows.count)
                         }
                     }
                 }
 
                 if !closedProjects.isEmpty {
-                    Section {
-                        ForEach(closedProjects) { project in
-                            ProjectRow(
-                                project: project,
-                                pending: store.pendingOpens.contains(project.path),
-                                machines: store.machines,
-                                palette: palette,
-                                open: { agent in store.openProject(project, agent: agent) },
-                                setRunOn: { tag in store.setRunOn(project, tag) }
-                            )
-                            .adaptiveRowBackground(regular: hSize == .regular, color: palette.canvas)
+                    let projectsFolded = folded.contains(SessionGrouping.projectsFoldKey)
+
+                    ZachTierHeaderRow(
+                        number: projectsSectionNumber,
+                        title: "PROJECTS",
+                        count: closedProjects.count,
+                        folded: projectsFolded,
+                        foldedDot: nil,
+                        isFirst: currentTiers.isEmpty,
+                        palette: palette,
+                        onToggle: { toggleFold(SessionGrouping.projectsFoldKey) }
+                    )
+                    .contextMenu { foldAllMenu(tiers: currentTiers) }
+                    .zachListRow()
+
+                    if !projectsFolded {
+                        ForEach(Array(closedProjects.enumerated()), id: \.element.id) { idx, project in
+                            VStack(spacing: 0) {
+                                Rectangle()
+                                    .fill(palette.hairline)
+                                    .frame(height: 1)
+                                    .padding(.horizontal, 16)
+                                    .opacity(idx == 0 ? 0.65 : 1)
+                                ProjectRow(
+                                    project: project,
+                                    pending: store.pendingOpens.contains(project.path),
+                                    machines: store.machines,
+                                    palette: palette,
+                                    open: { agent in store.openProject(project, agent: agent) },
+                                    setRunOn: { tag in store.setRunOn(project, tag) }
+                                )
+                                .padding(.horizontal, 16)
+                            }
+                            .zachListRow()
                         }
-                    } header: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("Projects")
-                            Text("\(closedProjects.count)")
-                                .monospacedDigit()
-                                .foregroundStyle(palette.inkTertiary)
-                            Spacer(minLength: 0)
-                        }
-                        .font(ui(12, bold: true, relativeTo: .caption))
-                        .foregroundStyle(palette.inkSecondary)
-                        .textCase(nil)
-                    } footer: {
-                        Text("Tap a project to open a Claude Code session on your Mac.")
+
+                        Text("Tap a project to open an Antigravity, Claude Code, or Codex session on your Mac.")
                             .font(ui(12, relativeTo: .caption))
                             .foregroundStyle(palette.inkTertiary)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 8)
+                            .padding(.bottom, 16)
+                            .zachListRow()
                     }
                 }
+
+                // Bottom breathing room under the final row
+                Color.clear
+                    .frame(height: 20)
+                    .zachListRow()
             }
         }
-        .applyAdaptiveListStyle(regular: hSize == .regular)
-        .tint(palette.isDark ? KnifePalette.hex(0x434D85) : palette.accent)
+        .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 1)
         .scrollContentBackground(.hidden)
         .background(palette.canvas.ignoresSafeArea())
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showStatusBanner {
+                statusBanner
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(palette.canvas)
+            }
+        }
         .knifeScrollEdgeEffect()
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: "Search sessions and projects")
+                    prompt: "Search sessions")
         .navigationTitle("Sessions")
         .navigationBarTitleDisplayMode(hSize == .regular ? .inline : .large)
         .toolbar {
@@ -282,28 +378,34 @@ struct SessionListView: View {
         }
     }
 
-    private func sectionHeader(group: SessionGroup, count: Int) -> some View {
-        let accentColor: Color = switch group {
-        case .needsYou: palette.attention
-        case .working: palette.working
-        case .idle: palette.inkSecondary
+    @ViewBuilder
+    private func foldAllMenu(tiers: [SessionTierSection]) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                foldedRaw = SessionGrouping.foldingAll(tiers, in: foldedRaw)
+            }
+        } label: {
+            Label("Fold All Groups", systemImage: "rectangle.compress.vertical")
         }
-        return HStack(spacing: 6) {
-            Image(systemName: group.symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(accentColor)
-                .accessibilityHidden(true)
-            Text(group.rawValue)
-                .foregroundStyle(group == .needsYou ? palette.attention : palette.inkSecondary)
-            Text("\(count)")
-                .monospacedDigit()
-                .foregroundStyle(palette.inkTertiary)
-            Spacer(minLength: 0)
+        Button {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                foldedRaw = SessionGrouping.unfoldedAll
+            }
+        } label: {
+            Label("Unfold All Groups", systemImage: "rectangle.expand.vertical")
         }
-        .font(ui(12, bold: true, relativeTo: .caption))
-        .textCase(nil)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(group.rawValue), \(count) \(count == 1 ? "session" : "sessions")")
+    }
+
+    private func toggleFold(_ key: String) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            foldedRaw = SessionGrouping.toggledFold(key, in: foldedRaw)
+        }
+    }
+
+    private func select(_ tab: MirroredTab) {
+        selected = tab.id
+        compactColumn = .detail
     }
 
     private var statusBanner: some View {
@@ -353,74 +455,74 @@ struct SessionListView: View {
         return "Sending \(store.pendingInputCount) queued…"
     }
 
-    private var skeletonSection: some View {
-        Section {
-            ForEach(0..<3, id: \.self) { _ in
-                HStack(alignment: .top, spacing: 12) {
-                    Circle()
-                        .fill(palette.surfaceRaised)
-                        .frame(width: 24, height: 24)
-                    VStack(alignment: .leading, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+    @ViewBuilder
+    private var skeletonRows: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Rectangle()
+                .fill(palette.sectionRule.opacity(0.4))
+                .frame(height: 1)
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(palette.surfaceRaised)
+                .frame(width: 96, height: 11)
+            ForEach(0..<3, id: \.self) { idx in
+                VStack(alignment: .leading, spacing: 10) {
+                    Rectangle().fill(palette.hairline).frame(height: 1)
+                    HStack(spacing: 8) {
+                        Circle().fill(palette.surfaceRaised).frame(width: 16, height: 16)
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(palette.surfaceRaised)
-                            .frame(width: 170, height: 15)
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .frame(width: idx == 1 ? 140 : 108, height: 12)
+                    }
+                    HStack {
+                        Spacer()
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(palette.surface)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 12)
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(palette.surface)
-                            .frame(width: 90, height: 10)
+                            .frame(width: idx == 0 ? 190 : 155, height: 14)
+                        Circle().fill(palette.surfaceRaised).frame(width: 7, height: 7)
                     }
                 }
-                .padding(.vertical, 8)
-                .listRowBackground(palette.canvas)
             }
-        } header: {
-            Text("Syncing Sessions…")
-                .font(ui(12, bold: true, relativeTo: .caption))
-                .foregroundStyle(palette.inkTertiary)
-                .textCase(nil)
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Syncing sessions from your Mac")
+        .zachListRow()
     }
 
-    private var emptySessionsSection: some View {
-        Section {
-            ContentUnavailableView {
-                Label("No Active Sessions", systemImage: "terminal")
-                    .font(ui(18, bold: true, relativeTo: .headline))
-                    .foregroundStyle(palette.inkStrong)
-            } description: {
-                Text("Open Knife Terminal on your Mac to mirror live sessions here, or send a new request.")
-                    .font(ui(14, relativeTo: .subheadline))
-                    .foregroundStyle(palette.inkSecondary)
-            } actions: {
-                HStack(spacing: 12) {
-                    Button {
-                        showNewRequest = true
-                    } label: {
-                        Text("New Request")
-                            .font(ui(14, bold: true, relativeTo: .subheadline))
-                            .foregroundStyle(palette.canvas)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.accent)
-
-                    Button {
-                        Task { await store.refresh() }
-                    } label: {
-                        Text("Check Again")
-                            .font(ui(14, relativeTo: .subheadline))
-                    }
-                    .buttonStyle(.bordered)
+    private var emptySessionsRow: some View {
+        ContentUnavailableView {
+            Label("No Active Sessions", systemImage: "terminal")
+                .font(ui(18, bold: true, relativeTo: .headline))
+                .foregroundStyle(palette.inkStrong)
+        } description: {
+            Text("Open Knife Terminal on your Mac to mirror live sessions here, or send a new request.")
+                .font(ui(14, relativeTo: .subheadline))
+                .foregroundStyle(palette.inkSecondary)
+        } actions: {
+            HStack(spacing: 12) {
+                Button {
+                    showNewRequest = true
+                } label: {
+                    Text("New Request")
+                        .font(ui(14, bold: true, relativeTo: .subheadline))
+                        .foregroundStyle(palette.canvas)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
+
+                Button {
+                    Task { await store.refresh() }
+                } label: {
+                    Text("Check Again")
+                        .font(ui(14, relativeTo: .subheadline))
+                }
+                .buttonStyle(.bordered)
             }
-            .padding(.vertical, 12)
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
         }
+        .padding(.vertical, 24)
+        .padding(.horizontal, 16)
+        .zachListRow()
     }
 
     private var emptyDetailView: some View {
@@ -459,18 +561,30 @@ struct SessionListView: View {
     }
 
     private func close(_ tab: MirroredTab) {
-        if selected == tab.id { selected = nil }
+        let wasSelected = selected == tab.id
         store.closeTab(tab)
+        if wasSelected {
+            if hSize == .regular {
+                selected = nil
+                autoSelectIfRegular(in: store.tabs)
+            } else {
+                selected = nil
+                compactColumn = .sidebar
+            }
+        }
     }
 
     private func configureDemoLaunchIfNeeded() {
         guard DemoData.enabled else { return }
         if DemoData.openTabIndex >= 0, DemoData.openTabIndex < DemoData.tabs.count {
             selected = DemoData.tabs[DemoData.openTabIndex].id
+            compactColumn = .detail
         } else if DemoData.openFirstTab, let first = DemoData.tabs.first {
             selected = first.id
+            compactColumn = .detail
         } else if hSize != .regular {
             selected = nil
+            compactColumn = .sidebar
         }
         if DemoData.showTerminal, let id = selected {
             store.uiState(for: id).showTerminal = true
@@ -479,201 +593,439 @@ struct SessionListView: View {
         if DemoData.showSettings { showSettings = true }
     }
 
-    /// When unfolding to regular width (iPhone Duo inner / iPad), avoid showing an empty detail pane.
+    /// When unfolding to regular width (iPhone Duo inner / iPad), avoid an empty detail pane.
     private func autoSelectIfRegular(in list: [MirroredTab]? = nil) {
         guard hSize == .regular else { return }
         let tabs = list ?? store.tabs
         if let sel = selected, tabs.contains(where: { $0.id == sel }) { return }
-        if let priority = tabs.first(where: { $0.attention })
-            ?? tabs.first(where: { $0.working })
-            ?? tabs.first {
-            selected = priority.id
+        let built = SessionGrouping.buildTiers(tabs: tabs, projects: store.projects)
+        if let first = built.first?.repos.first?.tabs.first ?? tabs.first {
+            selected = first.id
         }
-    }
-
-    private func repo(of tab: MirroredTab) -> String? {
-        guard var cwd = tab.cwd, !cwd.isEmpty else { return nil }
-        for marker in ["/.claude/worktrees/", "/.worktrees/"] {
-            if let r = cwd.range(of: marker) { cwd = String(cwd[..<r.lowerBound]) }
-        }
-        let owner = store.projects
-            .filter { cwd == $0.path || cwd.hasPrefix($0.path + "/") }
-            .max { $0.path.count < $1.path.count }
-        let name = owner?.name ?? (cwd as NSString).lastPathComponent
-        guard !name.isEmpty, name != "/" else { return nil }
-        let title = tab.title.drop { !$0.isLetter && !$0.isNumber }
-        return title.caseInsensitiveCompare(name) == .orderedSame ? nil : name
     }
 
     private func rebuildSnippets(_ tabs: [MirroredTab]) {
-        var out: [String: (isTool: Bool, text: String)] = [:]
+        var out: [String: String] = [:]
         for tab in tabs {
             guard let msgs = ChatTranscript.decode(tab.chat),
                   let last = msgs.last(where: { $0.kind == .assistant || $0.kind == .tool })
             else { continue }
-            let raw: String
-            if let firstQ = last.ask?.first {
-                raw = firstQ.question
-            } else {
-                raw = last.text
-            }
+            let raw = last.ask?.first?.question ?? last.text
             let flat = raw
                 .replacingOccurrences(of: "\n", with: " ")
-                .replacingOccurrences(of: "`", with: "")
-                .replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "#", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !flat.isEmpty else { continue }
-            out[tab.id] = (last.kind == .tool, flat)
+            if !flat.isEmpty { out[tab.id] = flat }
         }
-        snippets = out
+        searchSnippets = out
     }
 }
 
 private extension View {
-    @ViewBuilder
-    func applyAdaptiveListStyle(regular: Bool) -> some View {
-        if regular {
-            listStyle(.sidebar)
-        } else {
-            listStyle(.plain)
-        }
+    func zachListRow() -> some View {
+        self
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
     }
+}
 
-    @ViewBuilder
-    func adaptiveRowBackground(regular: Bool, color: Color) -> some View {
-        if regular {
-            self
-        } else {
-            listRowBackground(color)
+// ─── Zach Status Dots & Top Dot Key ───
+
+struct ZachDotView: View {
+    let kind: SessionDotKind
+    let palette: KnifePalette
+    var key: Bool = false
+    var onInkBar: Bool = false
+
+    var body: some View {
+        let base: CGFloat = key ? 5.5 : 6.5
+        switch kind {
+        case .needsInput:
+            let fill = (onInkBar && palette.isDark)
+                ? KnifePalette.hex(0x00B843)
+                : palette.dotNeedsInput
+            Circle()
+                .fill(fill)
+                .frame(width: key ? 7.5 : 8.5, height: key ? 7.5 : 8.5)
+        case .working:
+            if key {
+                Circle()
+                    .fill(palette.dotWorking)
+                    .frame(width: base, height: base)
+            } else {
+                KnifePulseDot(color: palette.dotWorking, size: 7, pulsing: true)
+            }
+        case .idle:
+            Circle()
+                .fill(onInkBar ? palette.inkBarText.opacity(0.65) : palette.dotIdle)
+                .frame(width: base, height: base)
+        case .dormant:
+            Circle()
+                .strokeBorder(
+                    onInkBar ? palette.inkBarText.opacity(0.75) : palette.dotDormant,
+                    lineWidth: key ? 1.1 : 1.25
+                )
+                .frame(width: base, height: base)
         }
     }
 }
 
-// ─── Session Row (Accessible, Optical Alignment, Never Color Alone) ───
+/// Fixed right-hand column so every row's right-aligned title ends on the exact same x axis.
+struct ZachDotColumn<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        content()
+            .frame(width: 18, height: 14, alignment: .center)
+    }
+}
 
-struct SessionRow: View {
-    let tab: MirroredTab
-    var repo: String? = nil
-    let snippet: (isTool: Bool, text: String)?
-    var machine: String? = nil
-    var isSelected: Bool = false
+/// Wrapping flow layout matching Mac `ZachFlow` so the dot key adapts cleanly at 200% Dynamic Type.
+private struct ZachFlowLayout: Layout {
+    var hSpacing: CGFloat
+    var vSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let height = rows.map(\.height).reduce(0, +) + vSpacing * CGFloat(max(0, rows.count - 1))
+        return CGSize(width: proposal.width ?? rows.map(\.width).max() ?? 0, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for index in row.items {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
+                    proposal: .unspecified
+                )
+                x += size.width + hSpacing
+            }
+            y += row.height + vSpacing
+        }
+    }
+
+    private struct Row { var items: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows = [Row()]
+        for (index, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(.unspecified)
+            let nextWidth = rows[rows.count - 1].items.isEmpty
+                ? size.width
+                : rows[rows.count - 1].width + hSpacing + size.width
+            if nextWidth > width, !rows[rows.count - 1].items.isEmpty {
+                rows.append(Row(items: [index], width: size.width, height: size.height))
+            } else {
+                rows[rows.count - 1].items.append(index)
+                rows[rows.count - 1].width = nextWidth
+                rows[rows.count - 1].height = max(rows[rows.count - 1].height, size.height)
+            }
+        }
+        return rows
+    }
+}
+
+/// Top dot key: `● idle  ● working  ● input needed  ○ old`.
+struct ZachDotKeyView: View {
     let palette: KnifePalette
+
+    var body: some View {
+        ZachFlowLayout(hSpacing: 12, vSpacing: 5) {
+            legendItem(.idle, "idle")
+            legendItem(.working, "working")
+            legendItem(.needsInput, "input needed")
+            legendItem(.dormant, "old")
+        }
+        .font(ui(11, relativeTo: .caption2))
+        .foregroundStyle(palette.inkTertiary)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Status key: gray dot idle, blue dot working, green dot input needed, hollow ring old")
+    }
+
+    private func legendItem(_ kind: SessionDotKind, _ label: String) -> some View {
+        HStack(spacing: 5) {
+            ZachDotView(kind: kind, palette: palette, key: true)
+            Text(label)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
+// ─── Numbered Tier Header ("01 · ACTIVE 13") ───
+
+struct ZachTierHeaderRow: View {
+    let number: Int?
+    let title: String
+    let count: Int
+    let folded: Bool
+    let foldedDot: SessionDotKind?
+    let isFirst: Bool
+    let palette: KnifePalette
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            VStack(alignment: .leading, spacing: 0) {
+                Rectangle()
+                    .fill(palette.sectionRule)
+                    .frame(height: 1)
+                    .padding(.bottom, 8)
+
+                HStack(spacing: 0) {
+                    if let number {
+                        Text(String(format: "%02d", number) + (folded ? "" : "\u{a0}·"))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.inkTertiary)
+                            .padding(.trailing, folded ? 6 : 8)
+                    }
+                    if folded {
+                        Text("▸")
+                            .font(ui(11, relativeTo: .caption2))
+                            .foregroundStyle(palette.inkTertiary)
+                            .padding(.trailing, 7)
+                    }
+                    Text(title)
+                        .tracking(0.9)
+                        .foregroundStyle(palette.inkStrong)
+                        .lineLimit(1)
+                    Text("\(count)")
+                        .monospacedDigit()
+                        .foregroundStyle(palette.inkTertiary)
+                        .padding(.leading, 7)
+                    Spacer(minLength: 8)
+                    ZachDotColumn {
+                        if let foldedDot {
+                            ZachDotView(kind: foldedDot, palette: palette)
+                        }
+                    }
+                }
+                .font(ui(11, bold: true, relativeTo: .caption2))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, isFirst ? 0 : 14)
+            .padding(.bottom, 4)
+            .frame(minHeight: 36, alignment: .bottom)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title.lowercased()), \(count) \(count == 1 ? "item" : "items")\(folded ? ", collapsed" : "")")
+        .accessibilityHint("Double tap to \(folded ? "expand" : "collapse")")
+    }
+}
+
+// ─── Nested Repo Group Header ("🔪 knife-terminal 1  +") ───
+
+struct ZachRepoHeaderRow: View {
+    let group: SessionRepoGroup
+    let folded: Bool
+    let underTier: Bool
+    let pendingOpen: Bool
+    let palette: KnifePalette
+    let onToggle: () -> Void
+    let onOpen: ((String) -> Void)?
+
+    private var showFoldedDot: Bool { folded && group.headerDot != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 1)
+                .padding(.horizontal, 16)
+
+            HStack(spacing: 0) {
+                Button(action: onToggle) {
+                    HStack(spacing: 7) {
+                        Text(group.emoji)
+                            .font(.system(size: 14))
+                            .frame(width: 20, alignment: .center)
+                            .accessibilityHidden(true)
+
+                        Text(group.repo.name)
+                            .font(ui(13, bold: false, relativeTo: .subheadline))
+                            .foregroundStyle(palette.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        Text(folded ? "▸ \(group.tabs.count)" : "\(group.tabs.count)")
+                            .font(ui(12, relativeTo: .caption))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.inkTertiary)
+
+                        Spacer(minLength: 6)
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, onOpen == nil && !showFoldedDot ? 16 : 4)
+                    .frame(minHeight: 38)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(group.repo.name), \(group.tabs.count) \(group.tabs.count == 1 ? "session" : "sessions")\(folded ? ", collapsed" : "")")
+                .accessibilityHint("Double tap to \(folded ? "expand" : "collapse")")
+
+                if let onOpen {
+                    if pendingOpen {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: KnifeMetrics.minTouchTarget, height: KnifeMetrics.minTouchTarget)
+                            .padding(.trailing, showFoldedDot ? 0 : 3)
+                    } else {
+                        Menu {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onOpen("agy")
+                            } label: {
+                                Label("New Antigravity Session", systemImage: "command")
+                            }
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onOpen("claude")
+                            } label: {
+                                Label("New Claude Code Session", systemImage: "terminal")
+                            }
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onOpen("codex")
+                            } label: {
+                                Label("New Codex Session", systemImage: "chevron.left.forwardslash.chevron.right")
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(palette.inkTertiary)
+                                .frame(width: KnifeMetrics.minTouchTarget, height: 38)
+                                .contentShape(Rectangle())
+                        }
+                        // Center the 44 pt touch target on the exact 18 pt dot-column axis (25 pt from trailing edge)
+                        .padding(.trailing, showFoldedDot ? 0 : 3)
+                        .accessibilityLabel("New session in \(group.repo.name)")
+                    }
+                }
+
+                if showFoldedDot, let dot = group.headerDot {
+                    ZachDotColumn {
+                        ZachDotView(kind: dot, palette: palette)
+                    }
+                    .padding(.trailing, 16)
+                }
+            }
+        }
+        .padding(.top, underTier ? 0 : 4)
+    }
+}
+
+// ─── Session Row (Right-aligned Title, Dormant Age, Fixed Dot Column, Solid Ink Active Bar) ───
+
+private struct ZachRowButtonStyle: ButtonStyle {
+    let isSelected: Bool
+    let palette: KnifePalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                isSelected
+                    ? palette.inkBar
+                    : (configuration.isPressed ? palette.surface.opacity(0.85) : Color.clear)
+            )
+    }
+}
+
+struct ZachSessionRow: View {
+    let tab: MirroredTab
+    let displayTitle: String
+    let repoName: String
+    let dot: SessionDotKind
+    let dormant: Bool
+    let machine: String?
+    let isSelected: Bool
+    let palette: KnifePalette
+    let onSelect: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var titleLines: Int { typeSize.isAccessibilitySize ? 4 : 2 }
-    private var snippetLines: Int { typeSize.isAccessibilitySize ? 3 : 2 }
-    private var primaryInk: Color { isSelected ? .white : palette.inkStrong }
-    private var secondaryInk: Color { isSelected ? .white.opacity(0.86) : palette.inkSecondary }
-    private var tertiaryInk: Color { isSelected ? .white.opacity(0.76) : palette.inkTertiary }
+
+    private var titleColor: Color {
+        if isSelected { return palette.inkBarText }
+        if tab.attention { return palette.inkStrong }
+        return dormant ? palette.inkSecondary : palette.ink
+    }
+
+    private var metaColor: Color {
+        isSelected ? palette.inkBarText.opacity(0.72) : palette.inkTertiary
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            // Leading status indicator optically aligned to first line's cap height
-            statusGlyph
-                .padding(.top, repo == nil ? 5 : 2)
+        Button(action: onSelect) {
+            HStack(alignment: .center, spacing: 8) {
+                leadingMeta
 
-            VStack(alignment: .leading, spacing: 4) {
-                if let repo {
-                    HStack(spacing: 5) {
-                        Text(tab.emoji)
-                            .font(.system(size: 12))
-                            .accessibilityHidden(true)
-                        Text(repo)
-                            .font(ui(12, bold: true, relativeTo: .caption))
-                            .foregroundStyle(secondaryInk)
-                            .lineLimit(1)
-                    }
+                Spacer(minLength: 8)
+
+                Text(displayTitle)
+                    .font(ui(15, bold: isSelected || tab.attention, relativeTo: .body))
+                    .foregroundStyle(titleColor)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(titleLines)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ZachDotColumn {
+                    ZachDotView(kind: dot, palette: palette, onInkBar: isSelected)
                 }
-
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    if repo == nil {
-                        Text(tab.emoji)
-                            .font(.system(size: 14))
-                            .accessibilityHidden(true)
-                    }
-                    Text(tab.title)
-                        .font(ui(16, bold: tab.attention || isSelected, relativeTo: .body))
-                        .foregroundStyle(primaryInk)
-                        .lineLimit(titleLines)
-                }
-
-                if let snippet {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        if snippet.isTool {
-                            Image(systemName: ChatTimelineBuilder.symbol(forToolText: snippet.text))
-                                .font(.system(size: 11))
-                                .foregroundStyle(tertiaryInk)
-                        }
-                        Text(snippet.text)
-                            .font(snippet.isTool ? mono(12, relativeTo: .caption) : ui(13, relativeTo: .footnote))
-                            .foregroundStyle(secondaryInk)
-                            .lineLimit(snippetLines)
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    if tab.share != nil {
-                        SessionStatusPill(kind: .shared, palette: palette)
-                    }
-
-                    Text(knifeRelativeTime(tab.updatedAt))
-                        .font(ui(12, relativeTo: .caption))
-                        .monospacedDigit()
-                        .foregroundStyle(tertiaryInk)
-
-                    if let machine, tab.share == nil {
-                        Text("· \(machine)")
-                            .font(ui(12, relativeTo: .caption))
-                            .foregroundStyle(tertiaryInk)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.top, 2)
             }
+            .padding(.leading, 18)
+            .padding(.trailing, 16)
+            .padding(.vertical, 6)
+            .frame(minHeight: KnifeMetrics.minTouchTarget)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 6)
-        .padding(.leading, tab.attention && !isSelected ? 8 : 0)
-        .overlay(alignment: .leading) {
-            if tab.attention && !isSelected {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(palette.attention)
-                    .frame(width: 3)
-                    .padding(.vertical, 4)
-            }
-        }
+        .buttonStyle(ZachRowButtonStyle(isSelected: isSelected, palette: palette))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(rowAccessibilityLabel)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
-    private var statusGlyph: some View {
-        if tab.attention {
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isSelected ? .white : palette.attention)
-                .frame(width: 14, height: 14)
-        } else if tab.working {
-            KnifePulseDot(color: isSelected ? .white : palette.working, size: 8, pulsing: true)
-                .frame(width: 14, height: 14)
-        } else {
-            Circle()
-                .fill(isSelected ? Color.white.opacity(0.8) : palette.inkTertiary.opacity(0.45))
-                .frame(width: 7, height: 7)
-                .frame(width: 14, height: 14)
+    private var leadingMeta: some View {
+        HStack(spacing: 6) {
+            if dormant, let last = tab.lastActivity ?? (tab.dormant == true ? nil : tab.updatedAt) {
+                Text(SessionGrouping.compactAge(last))
+                    .font(ui(12, relativeTo: .caption))
+                    .monospacedDigit()
+                    .foregroundStyle(metaColor)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if tab.share != nil {
+                Text("shared")
+                    .font(mono(11, relativeTo: .caption2))
+                    .foregroundStyle(isSelected ? palette.inkBarText.opacity(0.8) : palette.accent)
+                    .lineLimit(1)
+                    .fixedSize()
+            } else if let machine {
+                Text(machine)
+                    .font(mono(11, relativeTo: .caption2))
+                    .foregroundStyle(metaColor)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
         }
     }
 
-    private var rowAccessibilityLabel: String {
-        var parts: [String] = []
-        if let repo { parts.append(repo) }
-        parts.append(tab.title)
-        if tab.attention { parts.append("needs your input") }
-        else if tab.working { parts.append("working") }
-        else { parts.append("idle") }
-        if tab.share != nil { parts.append("shared session") }
-        if let snippet { parts.append(snippet.text) }
-        parts.append("updated \(knifeRelativeTime(tab.updatedAt))")
+    private var accessibilityLabel: String {
+        var parts = [repoName, displayTitle, dot.accessibilityName]
+        if tab.share != nil { parts.append("shared") }
+        if dormant, let last = tab.lastActivity ?? (tab.dormant == true ? nil : tab.updatedAt) {
+            parts.append("updated \(SessionGrouping.compactAge(last)) ago")
+        }
         return parts.joined(separator: ", ")
     }
 }
@@ -691,20 +1043,80 @@ struct ProjectRow: View {
     private var isCloud: Bool { project.runOn == "cloud" }
 
     var body: some View {
+        if pending {
+            rowLabel
+        } else {
+            Menu {
+                if !isCloud {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        open("agy")
+                    } label: {
+                        Label("Open with Antigravity", systemImage: "command")
+                    }
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        open("claude")
+                    } label: {
+                        Label("Open with Claude Code", systemImage: "terminal")
+                    }
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        open("codex")
+                    } label: {
+                        Label("Open with Codex", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    Divider()
+                }
+                Menu {
+                    Button {
+                        setRunOn(nil)
+                    } label: {
+                        if project.runOn == nil { Label("Auto (Executor)", systemImage: "checkmark") }
+                        else { Text("Auto (Executor)") }
+                    }
+                    ForEach(machines, id: \.self) { m in
+                        Button {
+                            setRunOn(m)
+                        } label: {
+                            if project.runOn == m { Label(m, systemImage: "checkmark") }
+                            else { Text(m) }
+                        }
+                    }
+                    Button {
+                        setRunOn("cloud")
+                    } label: {
+                        if project.runOn == "cloud" { Label("Cloud (Claude App)", systemImage: "checkmark") }
+                        else { Text("Cloud (Claude App)") }
+                    }
+                } label: {
+                    Label("Run Jobs On", systemImage: "desktopcomputer")
+                }
+            } label: {
+                rowLabel
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(project.name)
+            .accessibilityHint(isCloud ? "Runs in the cloud Claude app. Opens options menu." : "Opens menu to launch Antigravity, Claude Code, or Codex on your Mac")
+        }
+    }
+
+    private var rowLabel: some View {
         HStack(spacing: 10) {
             Text(Emoji.forPath(project.path))
-                .font(.system(size: 16))
+                .font(.system(size: 15))
+                .frame(width: 20, alignment: .center)
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(project.name)
-                    .font(ui(15, bold: true, relativeTo: .body))
+                    .font(ui(14, bold: true, relativeTo: .body))
                     .foregroundStyle(palette.inkStrong)
                     .lineLimit(1)
 
                 if let desc = project.description, !desc.isEmpty {
                     Text(desc)
-                        .font(ui(13, relativeTo: .footnote))
+                        .font(ui(12, relativeTo: .footnote))
                         .foregroundStyle(palette.inkSecondary)
                         .lineLimit(1)
                 }
@@ -728,64 +1140,19 @@ struct ProjectRow: View {
                 ProgressView()
                     .controlSize(.small)
                     .frame(width: KnifeMetrics.minTouchTarget, height: KnifeMetrics.minTouchTarget)
+                    .padding(.trailing, -13)
             } else {
-                Menu {
-                    if !isCloud {
-                        Button {
-                            open("claude")
-                        } label: {
-                            Label("Open with Claude Code", systemImage: "terminal")
-                        }
-                        Button {
-                            open("codex")
-                        } label: {
-                            Label("Open with Codex", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
-                        Divider()
-                    }
-                    Menu {
-                        Button {
-                            setRunOn(nil)
-                        } label: {
-                            if project.runOn == nil { Label("Auto (Executor)", systemImage: "checkmark") }
-                            else { Text("Auto (Executor)") }
-                        }
-                        ForEach(machines, id: \.self) { m in
-                            Button {
-                                setRunOn(m)
-                            } label: {
-                                if project.runOn == m { Label(m, systemImage: "checkmark") }
-                                else { Text(m) }
-                            }
-                        }
-                        Button {
-                            setRunOn("cloud")
-                        } label: {
-                            if project.runOn == "cloud" { Label("Cloud (Claude App)", systemImage: "checkmark") }
-                            else { Text("Cloud (Claude App)") }
-                        }
-                    } label: {
-                        Label("Run Jobs On", systemImage: "desktopcomputer")
-                    }
-                } label: {
-                    Image(systemName: isCloud ? "cloud" : "ellipsis.circle")
-                        .font(.system(size: 18))
-                        .foregroundStyle(palette.accent)
-                        .frame(width: KnifeMetrics.minTouchTarget, height: KnifeMetrics.minTouchTarget)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Options for \(project.name)")
+                Image(systemName: isCloud ? "cloud" : "plus")
+                    .font(.system(size: isCloud ? 15 : 13, weight: .regular))
+                    .foregroundStyle(palette.inkTertiary)
+                    .frame(width: KnifeMetrics.minTouchTarget, height: KnifeMetrics.minTouchTarget)
+                    .padding(.trailing, -13)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: KnifeMetrics.minTouchTarget, alignment: .leading)
+        .multilineTextAlignment(.leading)
         .contentShape(Rectangle())
-        .onTapGesture {
-            if !pending && !isCloud {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                open("claude")
-            }
-        }
-        .accessibilityHint(isCloud ? "Runs in the cloud Claude app" : "Double tap to open in Claude Code on your Mac")
     }
 }
 

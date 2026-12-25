@@ -86,6 +86,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         shell.addItem(withTitle: "New Claude Tab", action: #selector(newTab), keyEquivalent: "t").target = self
         let agy = shell.addItem(withTitle: "New Antigravity Tab", action: #selector(newAgyTab), keyEquivalent: "t")
         agy.keyEquivalentModifierMask = [.command, .control]; agy.target = self
+        if AgyNYC.available {
+            let nyc = shell.addItem(withTitle: "New Antigravity Tab in NYC", action: #selector(newAgyNYCTab), keyEquivalent: "t")
+            nyc.keyEquivalentModifierMask = [.command, .control, .option]; nyc.target = self
+        }
+        let codex = shell.addItem(withTitle: "New Codex Tab", action: #selector(newCodexTab), keyEquivalent: "t")
+        codex.keyEquivalentModifierMask = [.command, .control, .shift]; codex.target = self
         let plain = shell.addItem(withTitle: "New Plain Shell", action: #selector(newPlainTab), keyEquivalent: "t")
         plain.keyEquivalentModifierMask = [.command, .option]; plain.target = self
         shell.addItem(withTitle: "New Mini Terminal", action: #selector(newMini), keyEquivalent: "n").target = self
@@ -118,8 +124,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.addItem(withTitle: "Search Projects", action: #selector(focusSearch), keyEquivalent: "k").target = self
         let board = view.addItem(withTitle: "Session Board", action: #selector(toggleBoard), keyEquivalent: "b")
         board.keyEquivalentModifierMask = [.command, .shift]; board.target = self
+        let tasks = view.addItem(withTitle: "Task Board", action: #selector(toggleTasks), keyEquivalent: "k")
+        tasks.keyEquivalentModifierMask = [.command, .option]; tasks.target = self
+        let chief = view.addItem(withTitle: "Chief", action: #selector(toggleChief), keyEquivalent: "m")
+        chief.keyEquivalentModifierMask = [.command, .shift]; chief.target = self
         let git = view.addItem(withTitle: "Toggle Git Panel", action: #selector(toggleGitPanel), keyEquivalent: "b")
         git.keyEquivalentModifierMask = [.command, .option]; git.target = self
+        let usage = view.addItem(withTitle: "Toggle Usage Panel", action: #selector(toggleUsagePanel), keyEquivalent: "u")
+        usage.keyEquivalentModifierMask = [.command, .option]; usage.target = self
         let chat = view.addItem(withTitle: "Toggle Chat View", action: #selector(toggleChatView), keyEquivalent: "c")
         chat.keyEquivalentModifierMask = [.command, .option]; chat.target = self
         view.addItem(.separator())
@@ -194,6 +206,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func newTab() { openTab(KnifeWindowController.autoClaude ? .claude : nil) }
     @objc private func newAgyTab() { openTab(.agy) }
+    @objc private func newAgyNYCTab() { (front ?? AppModel.shared.newWindow(withTab: false)).newAgyNYCTab() }
+    @objc private func newCodexTab() { openTab(.codex) }
     @objc private func newPlainTab() { openTab(nil) }
     private func openTab(_ agent: Agent?) {
         if let wc = front { wc.newTab(agent) }
@@ -219,8 +233,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func toggleGitPanel() {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "gitPanel"), forKey: "gitPanel")
     }
+    @objc private func toggleUsagePanel() {
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "usagePanel"), forKey: "usagePanel")
+    }
     @objc private func toggleChatView() {
-        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "chatView"), forKey: "chatView")
+        UserDefaults.standard.set(false, forKey: "tasksView")
+        front?.showBoard = false
+        front?.showChief = false
+        if let tab = front?.activeTab, tab.isMultiAgent {
+            tab.showRawTerminal.toggle()
+        } else {
+            UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "chatView"), forKey: "chatView")
+        }
     }
     @objc func find(_ sender: NSMenuItem) { // also the footer's find button
         if let wc = front, wc.chatShowing {
@@ -232,7 +256,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func focusSearch() {
         NotificationCenter.default.post(name: .knifeFocusSearch, object: nil)
     }
-    @objc private func toggleBoard() { front?.showBoard.toggle() }
+    @objc private func toggleBoard() {
+        UserDefaults.standard.set(false, forKey: "tasksView")
+        front?.showChief = false
+        front?.showBoard.toggle()
+    }
+    @objc private func toggleTasks() {
+        front?.showBoard = false
+        front?.showChief = false
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "tasksView"), forKey: "tasksView")
+    }
+    @objc private func toggleChief() {
+        UserDefaults.standard.set(false, forKey: "tasksView")
+        front?.showBoard = false
+        front?.showChief.toggle()
+    }
     @objc private func jumpToTab(_ sender: NSMenuItem) {
         guard let wc = front else { return }
         let order = wc.sidebarOrder, i = sender.tag - 1

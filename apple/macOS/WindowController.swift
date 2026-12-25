@@ -7,6 +7,16 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     @Published var tabs: [TabModel] = [] { didSet { regroup() } }
     @Published var activeId: Int?
     @Published var showBoard = false
+    @Published var showChief = false
+    /// When non-nil, `ChiefView` opens scoped strictly to this repo's `TabGroupID.key` (Per-Project Chief).
+    @Published var chiefProjectKey: String? = nil
+
+    func openChief(projectKey: String? = nil) {
+        UserDefaults.standard.set(false, forKey: "tasksView")
+        showBoard = false
+        chiefProjectKey = projectKey
+        showChief = true
+    }
     var chatPanes = 0 // ChatPanes up (not their terminal fallback): a count, since tab switches overlap appear/disappear
     var chatShowing: Bool { chatPanes > 0 } // ⌘F/⌘G go to the chat's find bar
     /// The untouched shell a fresh window opens with; replaced by the first real tab.
@@ -14,6 +24,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     /// The sidebar groups tabs by repo and ranks the groups by status; a tab changing
     /// either has to re-render the list itself, not just that row.
     private var statusWatch: [Int: AnyCancellable] = [:]
+    private var perfWatch: AnyCancellable?   // Perf.windowChanges, only with perfLog on
     /// The sidebar's tab list exactly as drawn (TabGroups.tiers). Stored, not computed:
     /// group order depends on lastActivity, which moves on every keystroke without telling
     /// anyone, so a computed order could differ from the one on screen. regroup() is the
@@ -75,6 +86,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
         win.isReleasedWhenClosed = false
         self.init(window: win)
         win.delegate = self
+        if Perf.on { perfWatch = objectWillChange.sink { _ in Perf.windowChanges &+= 1 } }
         win.backgroundColor = AppModel.shared.theme.nsColor(AppModel.shared.theme.current.background)
         win.contentView = NSHostingView(rootView: ContentView(controller: self))
         if bounds != nil { win.setFrame(rect, display: true) } else { win.center() }
@@ -104,14 +116,26 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
 
     /// A tab asked for by hand: `agent` (nil: a plain shell) starts where a plain shell would, and comes back
     /// on relaunch the way a project's agent tab does — Claude its own chat once the hooks have named it,
-    /// else `claude -c`; agy `agy -c`.
-    func newTab(_ agent: Agent?) {
+    /// else `claude -c`; agy `agy -c`; codex `codex resume --last`.
+    func newTab(_ agent: Agent?, claudeAccount: String? = nil) {
+        if agent == .claude {
+            let cmd = ClaudeAccounts.shared.launchCommand(account: claudeAccount)
+            let res = ClaudeAccounts.shared.restoreCommand(account: claudeAccount)
+            addTab(TabOptions(cmd: cmd, restoreCmd: res, lastActivity: Date()))
+            return
+        }
         addTab(agent.map { TabOptions(cmd: $0.command, restoreCmd: $0.restoreCommand, lastActivity: Date()) } ?? TabOptions())
+    }
+
+    /// agy on the HQ mini in New York (AgyNYC), in its home folder.
+    func newAgyNYCTab() {
+        let cmd = AgyNYC.launch()
+        addTab(TabOptions(cmd: cmd, shownTitle: AgyNYC.title, restoreCmd: cmd, lastActivity: Date()))
     }
 
     func activate(_ id: Int) {
         guard let t = tabs.first(where: { $0.id == id }) else { return }
-        activeId = id
+        if activeId != id { activeId = id }
         // Restoring a session adds its tabs without activating them; only the one it lands on is
         // recorded, so Back starts from there. A step through history lands on its own entry,
         // which visit() drops.
@@ -130,6 +154,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
             t.status = t.working ? .working : .idle
         }
         AppModel.shared.saveSessionSoon()
+        ChiefClient.shared.notifyFocus(tabId: id, appActive: NSApp.isActive)
     }
 
     func closeTab(_ id: Int, keepAlive: Bool = false) {
@@ -157,6 +182,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
             activate(rest[min(pos, rest.count - 1)].id)
         }
         AppModel.shared.saveSessionSoon()
+        ChiefClient.shared.notifyFocus(tabId: id, appActive: NSApp.isActive)
     }
 
     /// Put text where you're typing in the active tab, without sending it (sidebar prompts and
@@ -181,6 +207,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
               let to = tabs.firstIndex(where: { $0.id == targetId }) else { return }
         tabs.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
         AppModel.shared.saveSessionSoon()
+        ChiefClient.shared.notifyFocus(tabId: id, appActive: NSApp.isActive)
     }
 
     /// View › Back / Forward (⌘[ / ⌘]): -1 or +1 through the tabs this window has shown,
@@ -211,6 +238,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
             t.status = t.working ? .working : .idle
         }
         AppModel.shared.mostRecentWindow = self
+        ChiefClient.shared.notifyFocus(tabId: activeId, appActive: NSApp.isActive)
     }
 
     func windowDidMove(_ notification: Notification) { AppModel.shared.saveSessionSoon() }

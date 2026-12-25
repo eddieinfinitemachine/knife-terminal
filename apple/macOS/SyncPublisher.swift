@@ -27,6 +27,8 @@ final class SyncPublisher {
     }
     var subReady = false
     private var dirty: Set<Int> = []          // tab ids with unpublished output
+    private var deep: [Int: (count: Int, until: Date)] = [:] // tabs the phone asked for earlier messages of: how many, for how long
+    private var typed = Set<String>()         // inputs already applied (tab, ts, text): a phone's retry is not typed twice
     private var flushTimer: Timer?
     private var pollTimer: Timer?
     private var lastFlush: [Int: Date] = [:]
@@ -40,7 +42,7 @@ final class SyncPublisher {
             SecTaskCopyValueForEntitlement($0, "com.apple.developer.icloud-container-environment" as CFString, nil) } as? String
         CloudSync.log("launch: CloudKit environment \(env ?? "default")")
         Task { await setup() }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in // the wait when a silent push is held back
             Task { @MainActor in
                 guard let sync = AppModel.shared.sync else { return }
                 if sync.enabled {
@@ -126,9 +128,9 @@ final class SyncPublisher {
         Task { try? await cloud.sendOpen(path: "@\(machine):" + path) }
     }
 
-    func publishAlert(tabTitle: String, message: String) {
+    func publishAlert(tabTitle: String, message: String, tabId: Int? = nil) {
         guard enabled else { return }
-        Task { try? await cloud.publishAlert(tabTitle: tabTitle, message: message) }
+        Task { try? await cloud.publishAlert(tabTitle: tabTitle, message: message, tabId: tabId) }
     }
 
     /// Publish one tab right now (its record must exist before it can be shared). False when iCloud isn't up.
@@ -179,14 +181,16 @@ final class SyncPublisher {
                                          cwd: cwd, order: order,
                                          cols: tab.cols, rows: tab.rows,
                                          working: tab.working, attention: tab.attention,
-                                         styled: tab.view.styledScreen()))
+                                         styled: tab.view.styledScreen(lastActivity: tab.lastActivity,
+                                                                       dormant: tab.groupMember.tier == .dormant)))
                 sources.append(TranscriptReader.source(for: tab, cwd: cwd))
                 lastFlush[tab.id] = Date()
             }
         }
         guard !snaps.isEmpty else { return }
         // transcripts are files (and, without a hook-reported path, directory scans): read them off the main thread
-        let chats = await Task.detached { sources.map(TranscriptReader.chatData) }.value
+        let depths = snaps.map { s in deep[s.tabId].flatMap { $0.until > Date() ? $0.count : nil } ?? 50 }
+        let chats = await Task.detached { zip(sources, depths).map { TranscriptReader.chatData($0, depth: $1) } }.value
         for i in snaps.indices { snaps[i].chat = chats[i] }
         do { try await cloud.saveTabs(snaps) }
         catch {
@@ -204,6 +208,22 @@ final class SyncPublisher {
     func remotePushReceived() {
         Task { await consumeInputs() }
     }
+
+    /// Typing is going between Macs: look every second for a while, not every 5 (silent pushes
+    /// are held back for minutes at a time).
+    func hurry() {
+        hurryUntil = Date().addingTimeInterval(20)
+        guard !hurrying else { return }
+        hurrying = true
+        Task {
+            while enabled, hurryUntil > Date() {
+                await consumeInputs()
+                try? await Task.sleep(for: .seconds(1))
+            }
+            hurrying = false
+        }
+    }
+    private var hurryUntil = Date.distantPast, hurrying = false
 
     private var consuming = false
     func consumeInputs() async {
@@ -236,31 +256,46 @@ final class SyncPublisher {
             consumed.append(id)
             return ts < Self.launched ? nil : AppModel.shared.tab(tabId)
         }
+        // Taps and keys that queued up while this Mac was not looking arrive together. A menu
+        // takes one answer (`answered`), and keys go out a gap apart, in the order they were typed
+        // (`press` and `typeLine` share one queue): Claude Code reads a burst as pasted text.
+        var answered = Set<Int>()
+        if typed.count > 2000 { typed.removeAll() }
         for input in delta.inputs {
-            guard let tab = target(input.tabId, input.ts, input.recordID) else { continue }
-            let text = input.data
-            if text.hasPrefix(CloudSync.imagePrefix) { // phone photo → temp file, path pasted (Claude attaches it)
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("knife-photos")
-                let url = dir.appendingPathComponent("\(UUID().uuidString.prefix(8)).jpg")
-                if let data = Data(base64Encoded: String(text.dropFirst(CloudSync.imagePrefix.count))),
-                   (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-                   (try? data.write(to: url)) != nil {
-                    tab.whenAgentUp { tab.view.paste(url.path + " ") }   // a dormant tab starts its agent first
+            guard let tab = target(input.tabId, input.ts, input.recordID),
+                  typed.insert("\(input.tabId)|\(input.ts.timeIntervalSince1970)|\(input.data.hashValue)").inserted else { continue }
+            tab.lastActivity = Date()
+            // a guest Mac sends several keystrokes in a record (Collab.send); the phone, one
+            for text in input.data.split(separator: CloudSync.keySeparator).map(String.init) {
+                let menu = tab.deferredCmd == nil && text.count <= 12 ? ScreenPrompt.parse(tab.view.plainScreen()) : nil
+                if let menu, !menu.multiSelect, menu.option(for: text) != nil, menu.cursor != nil || text.count == 1,
+                   !answered.insert(tab.id).inserted { continue }
+                if text.hasPrefix(CloudSync.imagePrefix) { // phone photo → temp file, path pasted (Claude attaches it)
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("knife-photos")
+                    let url = dir.appendingPathComponent("\(UUID().uuidString.prefix(8)).jpg")
+                    if let data = Data(base64Encoded: String(text.dropFirst(CloudSync.imagePrefix.count))),
+                       (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+                       (try? data.write(to: url)) != nil {
+                        tab.whenAgentUp { tab.view.paste(url.path + " ") }   // a dormant tab starts its agent first
+                    }
+                    continue
                 }
-                continue
-            }
-            tab.whenAgentUp {   // a dormant tab starts its agent first
-                if text.count > 1 && text.hasSuffix("\r") || text == "\r" && tab.view.typing {
-                    let line = String(text.dropLast())
-                    if line.wholeMatch(of: #/\/(model|effort) \S+/#) != nil { tab.agentCommand(line) } // the phone's model · effort menu
-                    else { tab.view.typeLine(line) }   // composer text: typed, not pasted
-                } else {
-                    tab.view.send(txt: text)
+                tab.whenAgentUp {   // a dormant tab starts its agent first
+                    // a menu with no numbers (ScreenPrompt.cursor): arrows + Enter pick the option
+                    if let p = menu, p.cursor != nil, let n = p.option(for: text) {
+                        tab.view.pick(n, of: p)
+                    } else if text.count > 1 && text.hasSuffix("\r") || text == "\r" && tab.view.typing {
+                        let line = String(text.dropLast())
+                        if line.wholeMatch(of: #/\/(model|effort) \S+/#) != nil { tab.agentCommand(line) } // the phone's model · effort menu
+                        else { tab.view.typeLine(line) }   // composer text: typed, not pasted
+                    } else {
+                        tab.view.press([text])
+                    }
                 }
             }
         }
-        // phone asked to open a project → new tab running claude, mirrored back
-        // "codex:<path>" picks Codex CLI — the Open record can't grow a cmd
+        // phone asked to open a project → new tab running the chosen agent, mirrored back
+        // "agy:<path>" / "codex:<path>" picks Antigravity / Codex — the Open record can't grow a cmd
         // field without a Production CloudKit schema deploy, so it rides in path
         // "job:<text>" is a request to route + run (see knife-job.sh)
         // "@<machine>:…" was forwarded by the executor to that Mac (its project runs there)
@@ -276,7 +311,15 @@ final class SyncPublisher {
                 AppModel.shared.dispatchJob(String(path.dropFirst(CloudSync.jobPrefix.count)), here: forwarded)
                 continue
             }
-            let project = path.hasPrefix("codex:") ? String(path.dropFirst(6)) : path
+            let cmd: String
+            let project: String
+            if path.hasPrefix("agy:") {
+                cmd = "agy"; project = String(path.dropFirst(4))
+            } else if path.hasPrefix("codex:") {
+                cmd = "codex"; project = String(path.dropFirst(6))
+            } else {
+                cmd = "claude"; project = path
+            }
             switch forwarded ? nil : Manifest.merged.first(where: { $0.path == project })?.runOn {
             case "cloud":
                 publishAlert(tabTitle: (project as NSString).lastPathComponent, message: "runs in the cloud — open it in the Claude app")
@@ -285,7 +328,7 @@ final class SyncPublisher {
             default:
                 // a folder that's gone with no remote to clone: say so, or the phone's spinner just stops
                 // (the push shows only the message, so it carries the name)
-                if !AppModel.shared.openProject(project, cmd: path.hasPrefix("codex:") ? "codex" : "claude") {
+                if !AppModel.shared.openProject(project, cmd: cmd) {
                     let name = (project as NSString).lastPathComponent
                     publishAlert(tabTitle: name, message: "\(name): folder not found on this Mac")
                 }
@@ -299,11 +342,17 @@ final class SyncPublisher {
         // phone viewed a tab → its "waiting for you" flag is acknowledged
         for seen in delta.seens {
             guard let tab = target(seen.tabId, seen.ts, seen.recordID) else { continue }
+            if seen.more { // 100 more each time it asks, for a quarter of an hour: every publish carries them
+                let now = deep[tab.id].flatMap { $0.until > Date() ? $0.count : nil } ?? 50
+                deep[tab.id] = (now + 100, Date().addingTimeInterval(900))
+                markDirty(tab.id, urgent: true)
+                continue
+            }
             if tab.attention { tab.attention = false; tabStateChanged(tab) }
         }
         try? await cloud.deleteRecords(consumed)
         // phone typed → screen will change; make sure it mirrors back fast
-        for input in delta.inputs where AppModel.shared.tab(input.tabId) != nil { markDirty(input.tabId, urgent: true) }
+        for input in delta.inputs where AppModel.shared.tab(input.tabId) != nil { markDirty(input.tabId, urgent: true); hurry() }
         return delta.more
     }
 }

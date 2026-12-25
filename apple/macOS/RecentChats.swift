@@ -3,8 +3,12 @@ import Foundation
 /// Where Claude Code keeps a folder's sessions: ~/.claude/projects/<cwd with every non-alphanumeric
 /// turned into "-">/<session id>.jsonl. One slug for the chat view and the project menu.
 enum ClaudeProjects {
-    static func dir(for cwd: String) -> String {
-        Instance.claudeDir + "/projects/" + String(cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" })
+    static func dir(for cwd: String, claudeDir: String = Instance.claudeDir) -> String {
+        claudeDir + "/projects/" + String(cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" })
+    }
+
+    static func allDirs(for cwd: String) -> [(accountId: String, filesDir: String, projectsDir: String)] {
+        ClaudeAccounts.allDirs().map { ($0.id, $0.filesDir, dir(for: cwd, claudeDir: $0.filesDir)) }
     }
 }
 
@@ -12,6 +16,11 @@ struct RecentChat: Identifiable, Equatable {
     let id: String       // the session id: `claude --resume <id>`
     let title: String
     let modified: Date
+    let accountFilesDir: String? // which account folder owns this session (~/.claude or ~/.claude-worker)
+
+    init(id: String, title: String, modified: Date, accountFilesDir: String? = nil) {
+        self.id = id; self.title = title; self.modified = modified; self.accountFilesDir = accountFilesDir
+    }
 }
 
 /// A project's saved Claude Code chats, newest first, each with what to call it: the name you
@@ -23,20 +32,25 @@ enum RecentChats {
     static let headBytes = 256 * 1024
 
     static func list(cwd: String, limit: Int = 15) -> [RecentChat] {
-        let dir = ClaudeProjects.dir(for: cwd)
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return [] }
-        var files: [(id: String, path: String, mtime: Date, size: Int)] = []
-        for name in names where name.hasSuffix(".jsonl") {
-            let id = String(name.dropLast(6))
-            guard id.range(of: "^[0-9A-Fa-f-]{36}$", options: .regularExpression) != nil,
-                  let attrs = try? fm.attributesOfItem(atPath: dir + "/" + name),
-                  let m = attrs[.modificationDate] as? Date else { continue }
-            files.append((id, dir + "/" + name, m, (attrs[.size] as? Int) ?? 0))
+        var files: [(id: String, path: String, mtime: Date, size: Int, filesDir: String)] = []
+        for entry in ClaudeProjects.allDirs(for: cwd) {
+            guard let names = try? fm.contentsOfDirectory(atPath: entry.projectsDir) else { continue }
+            for name in names where name.hasSuffix(".jsonl") {
+                let id = String(name.dropLast(6))
+                guard id.range(of: "^[0-9A-Fa-f-]{36}$", options: .regularExpression) != nil,
+                      let attrs = try? fm.attributesOfItem(atPath: entry.projectsDir + "/" + name),
+                      let m = attrs[.modificationDate] as? Date else { continue }
+                files.append((id, entry.projectsDir + "/" + name, m, (attrs[.size] as? Int) ?? 0, entry.filesDir))
+            }
         }
+        var seen: Set<String> = []
         var out: [RecentChat] = []
         for f in files.sorted(by: { $0.mtime > $1.mtime }) {
-            if let t = title(path: f.path, mtime: f.mtime, size: f.size) { out.append(RecentChat(id: f.id, title: t, modified: f.mtime)) }
+            guard seen.insert(f.id).inserted else { continue }
+            if let t = title(path: f.path, mtime: f.mtime, size: f.size) {
+                out.append(RecentChat(id: f.id, title: t, modified: f.mtime, accountFilesDir: f.filesDir))
+            }
             if out.count >= limit { break }
         }
         return out

@@ -28,6 +28,7 @@ struct ZachLabel<Trailing: View>: View {
     var count: String? = nil
     var top: CGFloat = 10
     var heading = false
+    var scale: CGFloat = 1          // the board's text scale (View › Bigger Text); the sidebar's is 1
     @ViewBuilder var trailing: () -> Trailing
     @ObservedObject private var theme = AppModel.shared.theme
 
@@ -45,7 +46,7 @@ struct ZachLabel<Trailing: View>: View {
                         .padding(.trailing, folded == nil ? 8 : 6)
                 }
                 if let folded {
-                    Text(folded ? "▸" : "▾").font(ui(8)).foregroundStyle(theme.faint).padding(.trailing, 8)
+                    Text(folded ? "▸" : "▾").font(ui(8 * scale)).foregroundStyle(theme.faint).padding(.trailing, 8)
                 }
                 Text(heading ? title : title.uppercased())
                     .tracking(heading ? 0 : 0.8)
@@ -55,7 +56,7 @@ struct ZachLabel<Trailing: View>: View {
                 Spacer(minLength: 0)
                 trailing()
             }
-            .font(heading ? ui(13, bold: true) : ui(10))
+            .font(heading ? ui(13 * scale, bold: true) : ui(10 * scale))
         }
         .padding(.horizontal, 12)
         .padding(.top, top)
@@ -65,8 +66,9 @@ struct ZachLabel<Trailing: View>: View {
 }
 
 extension ZachLabel where Trailing == EmptyView {
-    init(number: Int? = nil, folded: Bool? = nil, title: String, count: String? = nil, top: CGFloat = 10, heading: Bool = false) {
-        self.init(number: number, folded: folded, title: title, count: count, top: top, heading: heading) { EmptyView() }
+    init(number: Int? = nil, folded: Bool? = nil, title: String, count: String? = nil, top: CGFloat = 10, heading: Bool = false,
+         scale: CGFloat = 1) {
+        self.init(number: number, folded: folded, title: title, count: count, top: top, heading: heading, scale: scale) { EmptyView() }
     }
 }
 
@@ -81,9 +83,10 @@ struct NextSectionNumber: PreferenceKey {
 // ─── Dots (UserStyle.zachDots) ───
 
 extension TabDot {
-    static let live = ZachInk.rgb(0x00FF57)
-    static let subAgents = ZachInk.rgb(0x2F7BFF)
+    static let needsYou = ZachInk.rgb(0x00FF57)  // green means only this: the tab is waiting for you
+    static let running = ZachInk.rgb(0x2F7BFF)   // blue, pulsing: the agent or its sub-agents are working
     static let shell = ZachInk.rgb(0xFFD400)
+    static let quiet = Color(nsColor: .secondaryLabelColor) // grey, filled: idle (dormant is a ring)
 }
 
 extension TabModel {
@@ -98,20 +101,23 @@ extension TabModel {
 }
 
 /// One dot, drawn the mock's way: 6 pt (needs input 8), a pulse while working, a ring when dormant.
-/// `key`: the dot key's smaller size (5, needs input 7).
+/// Blue pulsing while the agent or its sub-agents work, green only when it needs you, yellow for a background
+/// shell command, grey when idle.
+/// `key`: the dot key's smaller size (5, needs input 7). `on`: the selected (ink) row's paper, for the idle
+/// and dormant dots, which in grey all but vanish on the bar; the coloured dots carry on it as they are.
 struct ZachDot: View {
     let dot: TabDot
     var key = false
+    var on: Color? = nil
 
     var body: some View {
         let size: CGFloat = key ? 5 : 6
         switch dot {
-        case .needsInput: Circle().fill(TabDot.live).frame(width: key ? 7 : 8, height: key ? 7 : 8)
-        case .working: PulseDot(color: TabDot.live, size: size, pulsing: true)
-        case .backgroundAgents: Circle().fill(TabDot.subAgents).frame(width: size, height: size)
+        case .needsInput: Circle().fill(TabDot.needsYou).frame(width: key ? 7 : 8, height: key ? 7 : 8)
+        case .working, .backgroundAgents: PulseDot(color: TabDot.running, size: size, pulsing: true)
         case .backgroundShell: Circle().fill(TabDot.shell).frame(width: size, height: size)
-        case .idle: Circle().fill(TabDot.live).opacity(0.35).frame(width: size, height: size)
-        case .dormant: Circle().strokeBorder(Color(nsColor: .tertiaryLabelColor), lineWidth: 1).frame(width: size, height: size)
+        case .idle: Circle().fill(on ?? TabDot.quiet).frame(width: size, height: size)
+        case .dormant: Circle().strokeBorder(on ?? Color(nsColor: .tertiaryLabelColor), lineWidth: 1).frame(width: size, height: size)
         case .none: Color.clear.frame(width: size, height: size)
         }
     }
@@ -146,17 +152,14 @@ struct ZachDotKey: View {
             item(ZachDot(dot: .idle, key: true), "idle")
             item(ZachDot(dot: .working, key: true), "working")
             item(ZachDot(dot: .needsInput, key: true), "input needed")
-            item(HStack(spacing: 0) { // both background dots in one: sub-agents | shell
-                Rectangle().fill(TabDot.subAgents)
-                Rectangle().fill(TabDot.shell)
-            }.frame(width: 5, height: 5).clipShape(Circle()), "background")
+            item(ZachDot(dot: .backgroundShell, key: true), "background") // sub-agents show as working
             item(ZachDot(dot: .dormant, key: true), "old")
         }
         .font(ui(9.5))
         .foregroundStyle(theme.faint)
         .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help("sidebar dots — idle · working · input needed · background (blue: sub-agents, yellow: a shell command) · old: untouched for a day")
+        .help("sidebar dots — idle · working (the agent or its sub-agents) · input needed · background: a shell command · old: untouched for a day")
     }
 
     private func item<D: View>(_ dot: D, _ label: String) -> some View {
@@ -209,10 +212,11 @@ struct ZachFlow: Layout {
 
 // ─── Tab rows (UserStyle.rightTitles) ───
 
-/// A tab row in the zach style: × on the left (shown on the active row and on hover), the age of a
-/// dormant tab, the title right-aligned, the dot in a fixed right-hand column. No status words —
-/// the dot says it — and no emoji (the repo header has it). inkActive: the active row is a solid
-/// ink bar with paper text. Without zachDots the column holds the house dot.
+/// A tab row in the zach style: × on the left (shown on the active row and on hover), the written
+/// status (WorkStatus; click to pick another), the age of a dormant tab, the title right-aligned,
+/// the dot in a fixed right-hand column. The word says whose move it is, which the dot alone left
+/// to memory; no emoji (the repo header has it). inkActive: the active row is a solid ink bar with
+/// paper text. Without zachDots the column holds the house dot.
 struct ZachTabRow: View {
     @ObservedObject var tab: TabModel
     @ObservedObject var theme = AppModel.shared.theme
@@ -225,9 +229,11 @@ struct ZachTabRow: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = Perf.tabRowBody()
         let user = theme.user
         let ink = user.inkActive && active
         let paper = AnyShapeStyle(ZachInk.paper(dark: theme.isDark))
+        let small: CGFloat = user.chromeSizes ? 10.5 : 9
         HStack(spacing: 6) {
             Button(action: close) {
                 Text("×").font(ui(user.chromeSizes ? 13 : 11))
@@ -236,8 +242,9 @@ struct ZachTabRow: View {
             .buttonStyle(.plain)
             .opacity(active || hovering ? 1 : 0) // always laid out: nothing shifts when it shows
             .allowsHitTesting(active || hovering)
+            statusWord(size: small, ink: ink, paper: paper)
             if dormant, let last = tab.lastActivity {
-                Text(RecentChats.age(last)).font(ui(user.chromeSizes ? 10.5 : 9))
+                Text(RecentChats.age(last)).font(ui(small))
                     .foregroundStyle(ink ? paper : theme.faint)
             }
             if tab.opts.guest != nil {
@@ -250,13 +257,14 @@ struct ZachTabRow: View {
                 .foregroundStyle(ink ? paper : active ? theme.tabActive : theme.tabInactive)
             ZachDotColumn {
                 if user.zachDots {
-                    ZachDot(dot: tab.zachDot(dormant: dormant))
+                    ZachDot(dot: tab.zachDot(dormant: dormant), on: ink ? ZachInk.paper(dark: theme.isDark) : nil)
                 } else {
                     PulseDot(color: tab.attention ? theme.attentionColor : (tab.working ? theme.accentColor : .clear),
                              size: 6, pulsing: tab.working && !tab.attention)
                 }
             }
         }
+        .fixedSize(horizontal: false, vertical: true) // the status word's frame stretches to the row's height, no taller
         .padding(.horizontal, 12).padding(.vertical, 4)
         .background(ink ? ZachInk.ink(dark: theme.isDark) : active ? Color.primary.opacity(0.16) : Color.clear)
         .overlay(alignment: .leading) {
@@ -271,9 +279,69 @@ struct ZachTabRow: View {
         .help([tab.displayTitle, user.zachDots ? TabDot.backgroundHelp(tab.background) : nil].compactMap { $0 }.joined(separator: "\n"))
     }
 
+    /// The word in a fixed column (the widest word's width), so the words line up row to row. Its
+    /// hit area is the row's full height and at least 28 pt wide; a click opens the five as a pop-up
+    /// and doesn't activate the tab. needs and review are the user's move, so they take the active
+    /// title's colour; the rest the inactive title's. Not faint: at 9–10.5 pt that read at under 2:1.
+    private func statusWord(size: CGFloat, ink: Bool, paper: AnyShapeStyle) -> some View {
+        let s = tab.workStatus
+        let loud = s == .needs || s == .review
+        let width = WorkStatusWord.width(size: size)
+        return Button { pick() } label: {
+            Text(s.rawValue).font(ui(size))
+                .foregroundStyle(ink ? paper : loud ? theme.tabActive : theme.muted)
+                .lineLimit(1).fixedSize()
+                .frame(width: width, alignment: .leading)
+                .frame(minWidth: 28, maxHeight: .infinity, alignment: .leading)
+                .padding(.vertical, 4)              // the row's own padding: the hit area is the whole row's height
+                .contentShape(Rectangle())
+                .padding(.vertical, -4)
+        }
+        .buttonStyle(.plain)
+        .help("\(s.meaning) · click to change")
+        .accessibilityLabel("Status: \(s.rawValue)")
+    }
+
+    /// Built here, in the click, never in the body (the sidebar's rows are a measured hot path).
+    private func pick() {
+        let tab = tab
+        PointerMenu.show(WorkStatus.allCases.map { s in (s.rawValue, { tab.moveWorkStatus(.picked(s)) }) },
+                         checked: WorkStatus.allCases.firstIndex(of: tab.workStatus))
+    }
+
     /// Just the name: the context ("| …") isn't shown in this style (it's in the tooltip).
     private var name: String {
         groupName.map { TabGroups.label(title: tab.title, context: tab.context, groupName: $0).name } ?? tab.title
+    }
+}
+
+/// The column width for the status words: the widest of the five in the chrome font at `size`,
+/// measured once per size rather than laid out on every row.
+@MainActor
+enum WorkStatusWord {
+    private static var widths: [String: CGFloat] = [:]
+
+    static func width(size: CGFloat) -> CGFloat {
+        let name = AppModel.shared.theme.user.chromeFont?.regular ?? "HelveticaNowText-Regular"
+        let key = "\(name)|\(size)"
+        if let w = widths[key] { return w }
+        let font = NSFont(name: name, size: size) ?? .systemFont(ofSize: size)
+        // + 2: SwiftUI set "working" a point wider than AppKit measures it
+        let w = ceil(WorkStatus.allCases.map { ($0.rawValue as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0) + 2
+        widths[key] = w
+        return w
+    }
+}
+
+/// The row's right-click "Status" submenu: the five, the current one ticked. Its own view so it
+/// watches the tab; the sidebar holding the menu doesn't.
+struct WorkStatusMenu: View {
+    @ObservedObject var tab: TabModel
+
+    var body: some View {
+        Picker("Status", selection: Binding(get: { tab.workStatus }, set: { tab.moveWorkStatus(.picked($0)) })) {
+            ForEach(WorkStatus.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
     }
 }
 

@@ -136,11 +136,16 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
     }
 
     private func apply(_ m: MirroredTab) {
+        // the host republishes a tab once it has typed into it
+        let answered = mirrored[m.id]?.updatedAt != m.updatedAt && (typed[m.id]?.sentAt).map { $0.timeIntervalSinceNow < -1 } == true
         mirrored[m.id] = m
         let tab = guests[m.id] ?? open(m)
+        if answered { typed[m.id] = nil; note(m.id) }
         if tab.title != m.title { tab.title = m.title }
         if tab.emoji != m.emoji { tab.emoji = m.emoji }
-        if tab.working != m.working || tab.attention != m.attention { tab.working = m.working; tab.attention = m.attention }
+        // the written status follows the host's turn: on → working, off after on → review, waiting → needs
+        if tab.working != m.working { tab.working = m.working; tab.moveWorkStatus(m.working ? .turnStarted : .turnFinished) }
+        if tab.attention != m.attention { tab.attention = m.attention; if m.attention { tab.moveWorkStatus(.needsYou) } }
         if m.attention, NSApp.isActive, let wc = AppModel.shared.window(of: tab), wc.window?.isKeyWindow ?? false, wc.activeTab === tab {
             tab.seen() // already on screen
         }
@@ -158,7 +163,7 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
 
     /// The host closed the tab, or the share ended.
     private func drop(_ id: String) {
-        mirrored[id] = nil
+        mirrored[id] = nil; typed[id] = nil
         guard let tab = guests.removeValue(forKey: id) else { return }
         AppModel.shared.window(of: tab)?.closeTab(tab.id)
     }
@@ -174,15 +179,28 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
     }
 
     /// The host's transcript tail, for the chat view of a guest tab.
-    func chat(_ id: String) -> [ChatMessage] { mirrored[id].flatMap { ChatTranscript.decode($0.chat) } ?? [] }
+    func chat(_ id: String) -> [ChatMessage] {
+        (mirrored[id].flatMap { ChatTranscript.decode($0.chat) } ?? []).filter { $0.id != ChatTranscript.earlierId }
+    }
 
-    // ─── Guest typing → host, coalesced so a burst of keys is one record ───
+    // ─── Guest typing → host ───
+    // One record on its way at a time, and what is typed meanwhile goes in the next: saves sent
+    // side by side landed in any order, and the host typed them as they landed ("f jumps … ox").
+    // Inside a record the keystrokes stay apart (CloudSync.keySeparator); only plain text runs together.
 
-    private var outbox: [String: String] = [:]
+    private var outbox: [String: [String]] = [:]   // mirrored tab id → keystrokes not yet sent
     private var outboxTimer: Timer?
+    private var sending = false
 
     private func send(_ data: ArraySlice<UInt8>, to id: String) {
-        outbox[id, default: ""] += String(decoding: data, as: UTF8.self)
+        let key = String(decoding: data, as: UTF8.self)
+        if typed[id]?.trouble?.hasPrefix("not sent") == true { typed[id] = nil } // that one is gone; this is a new start
+        typed[id, default: Typed()].keys.append(key)
+        typed[id]?.sentAt = nil
+        note(id)
+        func plain(_ s: String) -> Bool { !s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f } }
+        if let last = outbox[id]?.last, plain(last), plain(key) { outbox[id]![outbox[id]!.count - 1] = last + key }
+        else { outbox[id, default: []].append(key) }
         guard outboxTimer?.isValid != true else { return }
         outboxTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { _ in
             Task { @MainActor in Collab.shared.flushOutbox() }
@@ -190,11 +208,51 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
     }
 
     private func flushOutbox() {
+        guard !sending, !outbox.isEmpty, let cloud else { return }
         let pending = outbox; outbox = [:]
-        guard let cloud else { return }
-        for (id, text) in pending {
-            guard let m = mirrored[id] else { continue }
-            Task { try? await cloud.sendInput(to: m, text: text) }
+        sending = true
+        Task {
+            for (id, keys) in pending {
+                let ts = Date() // the same on every try: a host on 1.4.58 or later types it once
+                while let m = mirrored[id] {
+                    do {
+                        try await cloud.sendInput(tabId: m.tabId, share: m.share, text: keys.joined(separator: String(CloudSync.keySeparator)), ts: ts)
+                        if outbox[id] == nil { typed[id]?.sentAt = Date() }
+                        typed[id]?.trouble = nil
+                        note(id)
+                        AppModel.shared.sync?.hurry()
+                        break
+                    } catch {
+                        let passing: [CKError.Code] = [.networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited, .zoneBusy]
+                        guard let code = (error as? CKError)?.code, passing.contains(code), ts.timeIntervalSinceNow > -600 else {
+                            typed[id]?.trouble = "not sent: \(error.localizedDescription)"; note(id)
+                            break
+                        }
+                        typed[id]?.trouble = "offline, retrying"; note(id)
+                        try? await Task.sleep(for: .seconds(3))
+                    }
+                }
+            }
+            sending = false
+            flushOutbox()
         }
+    }
+
+    // ─── What was typed, shown here until the host's screen comes back (seconds, over CloudKit) ───
+
+    private struct Typed { var keys: [String] = []; var sentAt: Date?; var trouble: String? }
+    private var typed: [String: Typed] = [:]
+
+    private func note(_ id: String) {
+        guard let tab = guests[id] else { return }
+        guard let t = typed[id] else { tab.remoteNote = nil; return }
+        let text = KeyEcho.text(t.keys), host = tab.opts.machine ?? "the host"
+        if text.isEmpty, t.trouble == nil { tab.remoteNote = nil; return }
+        var state = t.trouble ?? (t.sentAt == nil ? "sending to \(host)" : "sent to \(host)")
+        if t.trouble == nil, let at = t.sentAt {
+            if at.timeIntervalSinceNow < -30 { state = "no answer from \(host) yet" }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + 31) { [weak self] in if self?.typed[id]?.sentAt == at { self?.note(id) } } }
+        }
+        tab.remoteNote = (text.count > 120 ? "…" + text.suffix(120) : text) + "  · " + state
     }
 }

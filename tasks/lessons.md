@@ -128,3 +128,52 @@ screenshot of that "+": "how can i start a agy session from here".
 
 **Rule:** for a "like X" request, grep every place X is started, list them, and either cover each one or name the ones
 left out in the reply. A skipped entry point the user finds on their own costs another round trip.
+
+## A small control on a row that takes clicks (2026-11-24, group header "+")
+
+The repo header's "+" was a Button around its 8 × 11 pt glyph, on a header where a click anywhere folds the group. A
+click a few points off the glyph did the opposite of what was meant: "clicking near the plus sign here should open a
+new tab not collapse the folder".
+
+**Rule:** when a control sits on a row that has its own click action, its hit area is the row's full height and about
+40 pt wide, laid over the row's end (an overlay, so the glyph's layout doesn't change). Size the target, not the glyph.
+
+## A recovery that won't survive the relaunch it is handed over with (2026-11-24, agy tabs)
+
+After a quit wiped session.json I reopened two agy conversations by typing `agy --conversation …` into shell tabs,
+saw them saved as "(shell)", mentioned it in one line, and told Eddie to relaunch. They came back as empty shells:
+"i think it didnt relaunch one of my agy sessions".
+
+**Rule:** before asking for a relaunch, read session.json as the restore will: every tab I recovered has to come back
+as what it is now. If one won't, fix that first (or restart it myself right after the relaunch); a footnote is not a
+handover. And test fakes have to be seen running: the copied `/bin/sleep` was killed at launch (exit 137), so the
+first "test" of the fix proved nothing.
+
+## A feature that shells out, tested from a shell (2026-11-25, board recaps)
+
+The board's recaps (`claude -p`) passed in a test copy and never once worked in the installed app: no recaps.json, no
+error, cards still walls of transcript. Next day: "the board view is too tough to follow". The test copy was started
+from a shell and inherited its PATH; the Finder-launched app has `/usr/bin:/bin:/usr/sbin:/sbin`, and `zsh -lc` doesn't
+read `.zshrc`, where `~/.local/bin` is added.
+
+**Rule:** anything the app runs through a subprocess is checked under the app's own environment:
+`env -i HOME=… USER=… SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin "<binary>" --qa …`, not from a terminal that
+already has everything. And a call that can fail gets a visible failed state on the thing it feeds ("couldn't write a
+recap · try again"); a silent 60 s backoff looked exactly like a feature that isn't there.
+
+## The sidebar's hover rule on a view that fills the window (2026-11-25, board sections)
+
+I specified "hold the arrangement while the pointer is over the board", copied from the sidebar lesson. The sidebar is
+a strip the pointer leaves; the board is the whole content area, so the hold would have been the normal state and cards
+would sit in the wrong section until the pointer left.
+
+**Rule:** before reusing "freeze while hovered", ask how often the pointer is over the view when nobody is aiming at
+anything. For a full-window view, hold while the pointer is moving (and for a couple of seconds after) or while
+something is half-typed, and let a timer let go.
+
+## Seeing UI without launching the app (2026-11-25)
+
+`"<binary>" --qa board out.png [--width N] [--dark|--light] [--scale S]` renders the board's real views from fixtures
+with no window, activation, socket or session file (QAModes.swift). Use it, and look at the PNGs, before saying a
+board change is done; the same pattern is the way to see any other view that can be drawn from plain values.
+

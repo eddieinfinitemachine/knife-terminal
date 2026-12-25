@@ -391,6 +391,20 @@ empty until the other branch fills `TabModel.background`. Zach's type sizes cove
 house sizes). Not run: nothing was launched, so the look, the wrap of the dot key, truncation of long right-aligned
 titles, hover/× behaviour and the header's height against the terminal grid are unverified by eye.
 
+## Group header "+": a near miss folded the group (2026-11-24)
+
+Eddie, with a screenshot of a repo header's "+": "clicking near the plus sign here should open a new tab not collapse the folder".
+
+- [x] Cause: the "+" was a plain Button around an 8 × 11 pt glyph, inside a header whose whole row folds on tap
+- [x] The glyph is now only drawn (`groupPlusGlyph`); the click goes to `groupPlusTarget`, an overlay over the header's trailing end at its full height, reaching 20 pt left of the glyph (38 pt wide in house; 40 / 62 in zach, where it also covers the dot column after the "+"). Same action, tooltip, ⌥-click and right-click menu; still off unless the header is hovered
+- [x] `make install-mac` + `make install-mac-2` BUILD SUCCEEDED, signatures verify; previous apps zipped as "(zach style build).zip". Not relaunched (this session runs inside Knife); not committed
+- [ ] Hands-on after relaunch: click just left of, above and below a header's "+" → new claude tab in that repo; click the name → folds; right-click near the "+" → claude / agy, right-click the name → Fold All
+
+**Review.** Checked with a click harness on a copy of the header's layout (not the shipped view; kept out of the repo): synthesized
+clicks on the old layout fold at 6 pt left of the glyph and at the row's top and bottom edges; on the new one all of those
+start a session, and 24 pt left of the glyph and the name still fold. With the header not hovered every click folds, as before.
+The real sidebar wasn't clicked.
+
 ## agy: context + usage limits under the prompt (2026-11-24)
 
 Eddie, with a screenshot of an agy tab: "for agy i want to see context as well like i have for claude as well as usage limits".
@@ -408,3 +422,461 @@ same hook, so this is config outside the repo; no Knife code changed.
 reads the same number agy does. Not checked: a session with subagents, and whether the two extra rows crowd a short tab.
 The chat view / phone `UsageBar` parser doesn't lift these (it expects `5h ██████████ 42% (2h30m)`), same as with the
 current Claude script.
+
+## Session restore: a quit wiped session.json (10:43 and 14:07 relaunches, 2026-11-24)
+
+Cause: a quit saves twice. `shutdown()` saves the live tabs and hangs up every shell; AppKit then closes the window,
+and `windowClosing` saves again over the first save. Since tabs get SIGHUP (6fe5fd4, Nov 22) their shells are dead by
+then: no folder (restore skips the tab) and no claude running (the tab keeps the command it was opened with). At 10:43
+that left 10 stale tabs, at 14:07 none. Seen in a test copy's session.log on a normal quit: `quit: saved 3 tabs`, then
+`window closing` in the same second.
+
+- [x] Fix: nothing writes session.json after the quit save (`quitSaved` in `saveSession`). Test copy (bundle id
+  `…sessionlogtest`, instance 9): 3 tabs, quit, relaunch restored 3, quit again kept 3
+- [x] `SessionLog` brought over from the `knife-2-sessionlog` worktree (written by the session that chased the 10:43
+  loss): session.log beside session.json logs each launch's restore, changes in the saved tabs, quit and window-close
+  saves, write failures, save gaps; each launch copies session.json to session.prev.json first
+- [x] `make install-mac` + `make install-mac-2` BUILD SUCCEEDED, signatures verify; previous apps zipped as
+  "(header click build).zip". Not relaunched, not committed
+- [x] Reopened the 9 Claude and 2 agy conversations that were live at 14:07 through the socket; all 11 running, the
+  Claude ones saved with their `--resume` ids
+- [x] Guards started by Eddie (14:16) for both running processes. Knife relaunched 14:17: its quit left 0 restorable
+  tabs, the guard put back 13, the fixed build restored 13. Knife 2 (1429) not relaunched yet, its guard still runs
+- [x] An agent typed into a plain shell tab was saved as a shell, so the two agy conversations came back as empty
+  shells ("i think it didnt relaunch one of my agy sessions"). `restoreCommand(for:running:)`: a tab opened with
+  nothing to restore saves the running agent's own resume (`agy -c`, `codex resume --last`) while it runs. Test copy
+  with a fake `agy`: saved as `agy -c` while running, back to a shell after it exits, kept across a quit
+- [x] Both agy conversations restarted (7da881cc in the industrial-design-app tab, f917d492 in a new
+  infinite-machine-crm tab); `make install-mac` + `install-mac-2` BUILD SUCCEEDED, signatures verify; previous apps
+  zipped as "(quit save fix build).zip". Not relaunched, not committed
+- [ ] The Knife running now (7497, the 14:13 build) still saves those two as shells: after its next relaunch they are
+  empty shells one last time. From the 14:24 build on they come back as `agy -c`
+- [ ] After the next relaunch of each app: session.log should read `launch (1.4.43): restoring N tabs`
+
+Not done: `agy -c` continues agy's most recent conversation, not the tab's own (Knife has no conversation id for
+agy; a tab started with `agy --conversation <id>` also restores as `agy -c`). The `knife-2-sessionlog` worktree and
+branch are still in place with the same AppModel / SessionLog diff uncommitted; its test copy (instance 9) is quit.
+
+## Board: an AI recap on every card, and what is waiting on Eddie (2026-11-24)
+
+Asked with a screenshot of the board: "this view should have an ai generated recap of where the project is along with
+if an action is waiting on me". Today a card shows the raw tail of the transcript (two of them a compaction summary).
+
+Defaults picked: recap written by `claude -p --model haiku` on Eddie's own account (the pattern Manifest's project
+descriptions use), no tools / MCP / hooks / saved session; only while the board is open; rewritten when a turn ends,
+kept while the agent works; cached per transcript on disk. Probe by hand on two real sessions: 3 s and 5 s, clean JSON,
+right "waiting" line both times.
+
+- [x] KnifeKit `SessionRecap` / `RecapWriter`: prompt from the last 40 messages (1500 chars each, last 12,000 in
+  all), tolerant parse of `{"recap","waiting"}`, staleness rule (none yet → write, even mid-turn; else rewrite when a
+  turn ends on something new). 5 tests, 32 of 32 pass
+- [x] macOS `RecapStore`: 2 calls at a time, 60 s backoff after a failure, recaps.json per instance in Application
+  Support (7 days). Added in review: the transcript's end has to hold for one 2 s refresh, and no rewrite within 20 s
+  of the last one (sub-agents appending after a Stop would otherwise mean a call every few seconds)
+- [x] `Manifest.run` takes stdin and extra env (Knife 2 asks with `CLAUDE_CONFIG_DIR` of its own account);
+  `TranscriptReader.transcript` returns the file too (the recap's key)
+- [x] Board card: recap under the header (grey once the agent has moved on), "waiting on you · …" in the attention
+  colour with the attention border, waiting cards sort after needs-input and before working; card 340 pt tall
+- [x] End to end in the test copy (instance 9, real account, a process named `claude` beside a copy of a real
+  transcript, board opened from its menu): recaps.json written 6 s later with the right recap
+- [x] `make install-mac` + `install-mac-2` BUILD SUCCEEDED, signatures verify; previous apps zipped as
+  "(agent restore build).zip". Not relaunched, not committed
+- [ ] Eddie's eyes after a relaunch: the card layout was never seen (the test window could not be captured), nor
+  Knife 2's account, nor a real "waiting on you" card
+
+**Review.** Opus worker wrote it from a spec; diff read, two guards added in RecapStore. The test copy took focus
+while Eddie was typing and caught "we be" in its tab: a test app that calls `NSApp.activate` should not be launched
+while he is at the keyboard without saying so first. Not done: cards still show a compaction summary as a "you"
+bubble; agy tabs are not on the board.
+
+## Board: where each session is at, and the next step (2026-11-25)
+
+Eddie, with a screenshot of the board (16 cards, each a 340 pt wall of transcript): "the board view is too tough to
+follow. it should be much more clear on where something is at and what the next step is".
+
+Found first: yesterday's recaps never appear in the installed app. It starts with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`,
+`Manifest.run` uses a login shell (`zsh -lc`), and `~/.local/bin` (where `claude` is) is only added in `~/.zshrc`,
+which a non-interactive shell doesn't read: `claude: command not found`, every recap fails silently, no recaps.json
+in the real app's folder. The test copy passed because it was started from a shell that already had the PATH.
+Manifest's project descriptions (`claude -p`, same runner) fail the same way.
+
+Design (defaults picked):
+- Three sections by whose move it is: **waiting on you** (prompt on screen, or the agent asked something it needs),
+  **working**, **finished** (unread first). Membership and order hold while the pointer is over the board or a reply
+  is being typed (the sidebar's rule, lessons 2026-09-14); a "re-sort" button shows when the live order differs.
+- A card leads with the recap (where it's at), then one next-step row: `you` + the ask, `now` + the live tool line,
+  or `next` + the follow-up ("nothing left" when there is none). Transcript is off the card unless it's a waiting
+  card (the agent's last message, to answer from) or the card is expanded.
+- Recap gains `next`; a card with no recap falls back to the agent's last message and offers "try again".
+- Compaction summaries are no longer parsed as something "you" said.
+
+- [x] `Manifest.run`: PATH as the user's interactive shell has it (resolved once, off the main thread, with a fallback)
+- [x] KnifeKit: `SessionRecap.next` + prompt + parse; `BoardLayout` (sections, frozen arrangement, age text);
+      parser skips `isCompactSummary`; tests
+- [x] `RecapStore`: failures published, forced rewrite ("try again"), nothing else changed in its pacing
+- [x] `BoardView`: sections, the new card, drafts and expansion kept in the board (a card that changes section
+      keeps its draft), loading / empty / no-recap states
+- [x] `--qa` modes in the app binary (no window shown, no activation, no session or socket): render the board from
+      fixtures to a PNG; write one recap for a transcript with the app's own code and a bare PATH
+- [x] Seen: PNGs narrow / wide, light / dark, large text; recap written from a bare-PATH environment
+- [x] `make install-mac` + `install-mac-2` BUILD SUCCEEDED, signatures verify; previous apps zipped as
+      "(board recap build).zip". Not relaunched (this session runs inside Knife), not committed
+- [x] From each installed binary, `--qa recap` under `env -i … PATH=/usr/bin:/bin:/usr/sbin:/sbin`: recap / waiting /
+      next came back (4.6 s main, 5.5 s Knife 2 on its own account)
+- [ ] Eddie's eyes after a relaunch: real recaps on real cards; reply from a card; a card moving to "waiting on you"
+      when its recap comes back with an ask; re-sort; the chevron; ⌘⇧B with the pointer already over the board
+
+**Review.** Opus worker. Checked: `swift test` in KnifeKit, 42 of 42 (new: `next` parse and prompt, old cache dropped,
+compaction summary skipped, BoardLayout sections / held arrangement / moved count / age). `make mac` BUILD SUCCEEDED,
+no new warnings. `--qa board` PNGs from fixtures, looked at one by one: wide dark and light (1560), mid (820), narrow
+(420), text ×1.8, and the house style (`-userStyle house`, argument domain, nothing written); `isDark` follows
+`NSApp.appearance` with the saved mode auto. Two fixes came from them: the ask's text took the attention colour
+(`.primary` is relative to the row's colour; now `Color.primary`), and at ×1.8 titles clipped to "…", so grid columns
+and the section headers now scale with the text (columns 320–560 pt × text scale; ZachLabel gained a `scale`
+defaulting to 1, the sidebar unchanged). `--qa recap` on two of today's transcripts with a Finder-like bare
+environment (`env -i … PATH=/usr/bin:/bin:/usr/sbin:/sbin`): both came back with recap / waiting / next, 5.3 s and
+6.4 s. Every `Manifest.run` caller is off the main thread (GitInfo.load in a detached task, project descriptions
+and RecapStore in detached tasks, `--qa recap` on a global queue), so the PATH resolution never runs on main.
+A card's last message opens by the section it is *drawn* in, so a held card doesn't grow under the pointer when its
+state changes. Not checked (needs the live app): clicks, hover hold and release, re-sort, keyboard focus order,
+VoiceOver labels, a draft surviving a section change, the pointing-hand cursor, and real recaps appearing in the
+installed app. Sidebar order on the board is `controller.tabs` order (as before), not the sidebar's urgency-grouped order.
+
+Changed in my review, after reading the diff and the PNGs: the worker held the arrangement "while the pointer is over
+the board" (my brief, the sidebar's rule). The board fills the window, so that is nearly always: on first open the
+recaps come back over a minute or so and a card with an ask would have stayed under "finished" until the pointer
+left. Now it holds only while the pointer is moving (2 s after its last move) or a reply is half-written, and the 2 s
+tick lets go; a focused but empty reply field no longer holds. Also: an empty transcript says "no transcript yet"
+instead of "summarising…" for ever. Rebuilt, 42 of 42 tests, PNGs re-rendered. Not done: recaps are still only
+written while the board is open (the first open after a busy stretch fills in two at a time, ~5 s each); agy tabs
+have no card (the top line counts them); the orange on small text in light mode wasn't measured for contrast.
+
+## agy tabs named like Claude tabs, and restored to their own conversation (2026-12-03)
+
+Eddie: "why doesnt knife automatically make a new name" / "yeah make it work for agy". Claude Code sets a terminal title
+(its running summary), agy never does, so every agy tab showed its folder and several agy tabs in one folder looked
+the same. agy titles its own conversations: the running agy holds `~/.gemini/antigravity-cli/presence/<id>.lock` open,
+and `conversation_summaries.db` has that conversation's `title`. On a relaunch every agy tab came back as `agy -c`, so
+several in one folder all reopened the same (most recent) conversation.
+
+- [x] KnifeKit `AgyConversation`: lock path → id, choosing among summary rows (top-level first, newest on a tie; only
+      sub-agent rows → their parent; one id with no row → that id), `agy --conversation <id>`, UUID check, parsing an
+      agy command back; 8 tests
+- [x] `AgyTitles` (macOS): one pass for all agy tabs, off the main thread: one process walk, each agy's open files via
+      libproc (no lsof), one read-only SQLite query (200 ms busy timeout, never creates or writes); a SessionLog line
+      when reading the db starts or stops failing
+- [x] `TabModel.applyTitle`: the body of `setTerminalTitle`, shared by terminal titles and agy titles (fixed name →
+      context, pinned context kept, `contextLine` filter); publishes nothing when nothing changed
+- [x] `tab.agyConversation`: kept when a look finds nothing, replaced when agy holds another conversation; seeded from a
+      restored `agy --conversation <id>`
+- [x] When: before each 15 s save (the save runs after the pass), 1 s after an agy tab's last hook, once 5 s after
+      restore. Debate tabs and tabs running another agent are left alone
+- [x] Restore: an agy tab (opened as agy, or a shell where agy was typed) saves `agy --conversation <id>`; switching a
+      tab back to agy resumes it too. `Agent.detect`, `TabTier.defersRestore`, TabGroups read the first word, so
+      `agy --conversation …` is an agy tab everywhere `agy -c` was
+- [x] Found on the way: an agy that was running when agy updated itself runs a deleted `agy.<n>.old` binary, so
+      `proc_pidpath` fails and `agentsByShell` didn't see it at all (8 of the 15 running). Now matched by the name it
+      started under too
+- [x] `--qa agy-titles`: every agy on the Mac, pid / KNIFE_TAB / conversation / title, timed. Under the Finder-like
+      `env -i … PATH=/usr/bin:/bin:/usr/sbin:/sbin`: 15 of 15 agree with `pgrep -x agy` + `lsof` + `sqlite3 -readonly`
+      (14 titled, one fresh agy with no conversation)
+- [x] Sidebar dots (zach style), Eddie: "if its working it should pulse blue. green should just be when it needs me.
+      idle should be gray" / "for subagents still working it should be the same as working no?": working and
+      sub-agents still running both pulse blue, needs-you green, idle a filled grey, background shell yellow; the key's
+      "background" is the yellow dot. House style, board, chat pane, iOS untouched. No `--qa` mode draws the sidebar,
+      so not seen rendered
+- [x] KnifeKit `swift test` 50/50; `make mac` and `make mac-2` BUILD SUCCEEDED; not installed, not relaunched
+- [ ] Eddie's eyes after a relaunch: agy tabs take agy's titles (a renamed / project tab as "name | title"); a new
+      conversation's title within a few seconds of its first reply; several agy tabs in one folder come back each in
+      its own conversation
+- [ ] Eddie's eyes after a relaunch: dot colours in dark and light
+
+**Review.** Opus worker. Timed under the bare environment: the pass as the app runs it (its tabs' shells as parents)
+7.6 ms for 15 agy; the whole-Mac QA pass ~22 ms, of which reading every process's path 15 ms, open files 6.5 ms, the
+query 0.4 ms. db files' modification dates unchanged by the reads. Each 15 s tick does one off-main process walk when
+any tab could run agy (a plain shell or an agy tab), and goes no further (no open files, no db) unless an agy is found.
+Not checked: anything in the running app (titles appearing, the hook-triggered refresh, restore after a relaunch) and
+the dot colours on screen.
+
+### Fewer redraws, and counters to measure them (2026-12-03)
+
+Sampling the app's main thread: most busy time is SwiftUI render passes with their accessibility updates, and several
+hot paths wrote `@Published` values that hadn't changed (every write fires `objectWillChange`).
+
+- [x] Guarded (write only a change): `askEnded`/`armAsk` (`askDeadline`, hit on every non-Notification hook);
+      `tab.status = .working` per working hook, `.needsInput`, the Stop finish's `working`/`status`;
+      `markAttention`'s `attention`; the socket `type`/`key` commands' `working`/`attention`; `onUserInput`'s
+      `status = .idle` (every keystroke); `TabModel.seen()`; `activate`'s `activeId`; Collab's mirrored
+      `working`/`attention` (each written only when its own value differs); RecapStore's `failed[key] = nil`
+- [x] `Perf` counters (off by default, `perfLog` read once at launch): hooks, TabModel / window `objectWillChange`
+      (watched only when on), SidebarView / tab row / project row bodies, terminal output chunks. When on, the 15 s
+      timer writes one SessionLog line (`perf 15s: …`) and zeroes them. Turn on:
+      `defaults write com.zelig.knifeterminal perfLog -bool true` and
+      `defaults write com.zelig.knifeterminal.2 perfLog -bool true`, then relaunch; read
+      `~/Library/Application Support/<app folder>/session.log`
+- [x] `make mac` / `make mac-2` BUILD SUCCEEDED (with upstream's Manifest.swift fix in the tree), `swift test` 50/50,
+      `--qa agy-titles` from both binaries agrees with pgrep + lsof + sqlite3
+- [ ] Read the counters after a relaunch (perfLog on), and pick the next round from them. Left alone this round,
+      likely next: the sidebar's 10 s `rebuild()` reassigns its @State lists (projects, sectioned, meta) whether or
+      not they changed
+
+### A sidebar "+" asks which agent (2026-12-03)
+
+Eddie: "when i click plus it should default to let me choose agy or claude code".
+
+- [x] Repo header "+": a click opens a menu at the pointer (New Claude Session / New agy Session); ⌥-click is agy at
+      once; the right-click menu has the same two items. Same Button and hit area, still hover-only
+- [x] "+ new tab": a click opens New Claude Tab / New agy Tab / New Plain Shell; shift-click, or the footer's claude
+      switch off, is a plain shell with no menu; its right-click menu and shortcuts unchanged
+- [x] One helper (`PointerMenu`, an NSMenu built in the click action, never in a body). Unchanged: ⌘T / ⌃⌘T / ⌥⌘T,
+      the Shell menu, "+ new agent ▾", project rows, the prompts section's "+"
+- [ ] Eddie's eyes after a relaunch: click each + → menu; ⌥-click header + → agy; Escape cancels
+
+### Upstream fix, a read that failed after agy's checkpoint, install and the first relaunch (2026-12-03)
+
+- [x] Che-Wei's v1.4.44 fix applied to `Manifest.swift` as a patch (prompt before `--add-dir`; a failed project description
+      is not retried until relaunch). Not a merge: the version bump and appcast wait for one, after this work is committed.
+      Watched 20 s: this Mac was not in the spawn loop
+- [x] `AgyTitles.summaries`: the first run from the installed app failed with "unable to open database file (14)". A
+      read-only connection can't create the `-shm` a WAL database needs, so the read fails whenever agy has just
+      checkpointed and removed `-wal`/`-shm`. With no `-wal` it now reads the main file with `immutable=1`. Shown on a
+      copy with no `-wal`/`-shm` (scratch `shmtest.swift`): plain read-only → 14, immutable → rows, nothing created
+- [x] Previous apps zipped beside each session.json as "(before agy names, 2026-12-03).zip"; both apps installed from
+      the verified DerivedData products (binaries identical by `cmp`, signatures verify); `--qa agy-titles` from
+      /Applications under the bare environment: 13 of 13 titled, three runs each app. Not relaunched, not committed
+- [x] First relaunch: the Knife running now (28453, the Nov 24 build) saves every agy tab as `agy -c`.
+      `~/Code/tools/knife-agy-bridge/agy_bridge.py` runs detached, watches 28453, and when it exits rewrites
+      session.json once: each `agy -c` tab gets `agy --conversation <id>` and agy's title as its context, paired per
+      folder (hand-named tabs by words in the title, the rest by recency). Backup: `session.pre-agy-bridge.json`; log:
+      `session.agy-bridge.log`. Self-tested end to end on a copy of session.json (14 tabs, 14 distinct conversations,
+      other tabs untouched). "wexperiment" is paired by recency only
+- [ ] Eddie's eyes after the relaunch: every agy tab back in its own conversation and named; `session.agy-bridge.log`
+      reads "patched"; then the unchecked items above (dots, "+", counters)
+
+## A done agy tab pulsing blue: tab ids reused across launches (2026-12-03)
+
+Eddie: "why is this blue?" / "it looks done tho" (Video Import And Tagging Feature, an agy tab, finished at 11:55).
+Knife had it `working`. The conversation hadn't changed since 11:55 and agy sent nothing. The hooks came from a
+`tmux new-session -d -s design-app … pnpm start` started on Nov 24 inside a Knife tab. Its env still carried that
+launch's `KNIFE_TAB=7970011`, and the design app's unattended `claude -p "Read cad/CHANGE.md…"` (13:02:56) inherited it.
+Tab ids are `hash(machine) × 10000 + n` with `n` restarting at 1 every launch, so 7970011 was the Video Import tab in
+this launch, and that Claude run's UserPromptSubmit/PreToolUse lit it.
+
+- [x] KnifeKit `TabIds.first(saved:base:)` / `after(_:base:)`: ids carry on across launches inside the machine's 10,000
+      block (wrapping to its start); with nothing saved, start past every id the old restart-at-1 launches used; tests
+- [x] AppModel: `nextTabId` from UserDefaults `knife.nextTabId` (per instance: separate bundle ids), saved on each take
+- [x] Socket: a hook for a tab id this launch doesn't have is dropped (today it still chimes, and a Stop still runs
+      the finish timer)
+- [x] KnifeKit `swift test` 51/51; `make mac` and `make mac-2` BUILD SUCCEEDED; not installed, not relaunched
+- [ ] Eddie's eyes after a relaunch: the Video Import tab stays grey while the design app runs `claude -p`
+
+**Review.** Found by listing every process whose env carries the tab's id (`ps eww` for `KNIFE_TAB=7970011`), after
+ruling out agy: its conversation files were untouched since 11:55 and no message was sent to it after the 12:40
+relaunch. Knife's socket `tab status <id>` showed 5 agy tabs working. The other 4 really were (`tab read` showed
+"esc to cancel" or running sub-agents). The fix keeps ids unique across launches; it doesn't stop a detached process
+from reporting into the tab that started it while that tab is still open in the same launch. Phone sync is
+unaffected: `clearStaleTabs` already deletes the previous launch's tab records, and Input/Seen/Close records written
+before the launch are already ignored. Until the relaunch, Esc in the tab clears the dot (onInterrupt), but the next
+design-app run lights it again.
+
+
+## Written status on each tab row, clickable to change (2026-12-03)
+
+Eddie: "in addition to the color dots, i want to be able to see written status. so needs, review, working, done,
+idle. and then if i click on something, it should change the status". Zach-style rows (`ZachTabRow`); dots unchanged.
+
+Defaults picked (not asked):
+- One word per row, in the empty left side after the ×: needs · review · working · done · idle
+- Automatic: a turn starts → working; the turn ends (incl. sub-agents) → review; a question, a permission prompt or an
+  error/limit stop → needs; Esc/^C mid-turn → idle. Claude's idle nag (`idle_prompt`) changes nothing. Looking at or
+  typing in a tab changes nothing: review stays until Eddie changes it or the agent works again
+- Manual: click the word → a menu of the five, the current one checked (a pop-up button, HIG); the same list under
+  Status in the row's right-click menu. A pick holds until the next automatic change; live work always shows working
+- Saved in session.json (`status`); a tab saved as working comes back idle (its agent restarts idle)
+
+- [x] KnifeKit `WorkStatus` (five cases) + transitions as a pure function; tests
+- [x] TabModel `workStatus` (@Published, write only a change); AppModel hooks → transitions; interrupt; restore/save
+- [x] ZachTabRow: the word (pop-up via `PointerMenu`), tooltip, accessibility label; right-click Status submenu
+- [x] `--qa rows` renders real rows (each status, active, dormant, long title) light/dark, wide/narrow → look at them
+- [x] KnifeKit `swift test`; `make mac` and `make mac-2`; not installed, not relaunched
+
+**Review.** `WorkStatus` (KnifeKit/WorkStatus.swift) holds the five words, the events (turnStarted, turnFinished,
+needsYou, interrupted, picked, restored), `Event.attention(type)` (nil for `idle_prompt`, SessionEnd and Stop), the
+tooltip meanings and `init(saved:)` (missing/unknown/working → idle); 7 new tests, 58 of 58 pass. `TabModel.workStatus`
+moves only through `moveWorkStatus`, which publishes and saves only a change. Hooks: every working event → working; the
+Stop finish → review; AskUserQuestion's PreToolUse → needs, applied after `attention()` so it wins over its own working
+hook; permission/elicitation/StopFailure → needs; Esc/^C → idle; guest tabs follow the mirrored working/attention.
+session.json rows carry `status`. The row shows the word after the ×, in a column as wide as "working" (measured once
+per font size, + 2 pt because SwiftUI sets it a point wider than AppKit measures), hit area the full row height and
+37 pt wide; click → `PointerMenu` with the current word ticked and placed under the pointer (pop-up behaviour);
+right-click → Status submenu (only in the style that shows the word). `--qa rows` (QAModes) drew 300/200 pt, light/dark:
+words line up, nothing clipped or overlapping, row height unchanged (same PNG height with and without the word), the
+hit area checked with a temporary tint; titles truncate earlier at 200 pt (the word takes ~45 pt). **Deviation:** the
+brief's faint (tertiary) for working/done/idle measured 1.9:1 in light mode, so the quiet words use `theme.muted` (the
+inactive titles' colour: 3.95:1 light, 5.3:1 dark) and needs/review use `theme.tabActive` (15:1 / 10.5:1) so they still
+stand out on inactive rows; the ink row keeps paper. Not checked: the non-ink active row (zach always has inkActive),
+the click/menu and right-click menu live (no relaunch), text at 200%.
+
+## agy tabs stay blue while their sub-agents run (2026-12-03)
+
+An agy tab went green while its swarm still ran: agy sends no sub-agent hooks, so its Stop finished the turn. agy
+records the state itself in `conversation_summaries.db` (`status`, `not_fully_idle`, children by
+`parent_conversation_id`), which the title pass already reads.
+
+- [x] `AgentHook.normalized`: agy's Stop keeps `fullyIdle` as `fully_idle` (absent when agy omits it); test
+- [x] Stop with `fully_idle` false: main loop done, finish held, agy sub-agents counted (≥1) → blue; word stays working
+- [x] AgyTitles query reads `status`, `not_fully_idle` and RUNNING children in the same statement; `applyAgy` applies
+      `AgyConversation.step` (KnifeKit): count, hold a pending finish, release a held one when fully idle
+- [x] agy's count kept apart from the hook count (`agyAgents`) and summed in `settleBackground`; cleared on a new
+      turn, SessionEnd and tab close
+- [x] Stale working cleared quietly: two passes in a row fully idle, no hook for 30 s, last hook agy's
+- [x] Selected (ink) row: idle and dormant dots in the row's paper colour
+- [x] `--qa agy-titles` prints status / not_fully_idle / running children; run live
+- [x] `swift test`; `make mac` and `make mac-2`; `--qa rows` re-rendered; not installed, not relaunched
+
+**Review.** The rules are pure and tested in KnifeKit (`AgyConversation.Run`, `TabRun`, `step`; 6 new tests, 64 of 64
+pass). The app keeps `agyAgents`, `agyHeld`, `agyIdleSeen` and `lastHook` (time and whether agy sent it). A Stop that
+said fullyIdle but whose children still run is caught by the pass 1 s after the hook, inside the 2 s finish window, and
+held; a finish that already fired just turns blue again until agy is idle (no second chime). With no agent left under a
+shell whose last hook was agy's, the run counts as idle (agy killed mid-turn may leave its row RUNNING). Live
+`--qa agy-titles` at 18:43 UTC: Site UX (e947896a, tab 7970005) and Video Import (ce6c7ea4) both IDLE, not_fully_idle
+0, fully idle: Site UX's swarm had finished before this ran (all its children IDLE), so "sub-agents running" couldn't
+be shown on it. Two other tabs (7970017, 7970033) read IDLE with not_fully_idle 1 and no RUNNING child, so they'd show
+blue with 1 sub-agent; whether agy clears that flag reliably wasn't checked. Selected row's dot: white on the black bar
+(light), near-black on the light bar (dark). Not checked live: the hold/release and the quiet clear in the running app
+(needs a relaunch).
+
+
+## iOS app redesign — HIG, modern craft, agentic UX & iPhone Duo (2026-12-06)
+
+Applying `hig-design` (`SKILL.md`, `modern-craft.md`, `iphone-duo.md`, Apple HIG) to `apple/iOS/` while keeping Knife's Helvetica Now + JetBrains Mono + Ghostty `TermTheme` identity and 100% CloudKit compatibility with the Mac app.
+
+- [x] `KnifeStyle.swift`: Dynamic Type (`relativeTo:`) for Helvetica Now + JetBrains Mono (11 pt floor, 16–17 pt body), OKLCH-calibrated `KnifePalette` (WCAG AA ≥ 4.5:1 + Dark Mode APCA anti-halation, fixed light-mode attention contrast, Increase Contrast support), concentric radii & 44 pt hit-target metrics, `SessionStatusPill` (never color alone), Reduce Motion–aware `KnifePulseDot`, Duo toolbar priority/axis/compression helpers
+- [x] `MirrorStore.swift` + `KnifeiOSApp.swift`: lazy `CloudSync` (fixes Simulator `-knifeDemo` crash), `hasCompletedInitialSync`, `pendingInputCount`, per-session `SessionUIState` for zero-loss `compact ↔ regular` fold continuity (scroll anchor ID, draft/attachments, chat/terminal toggle, expanded tools, question picks), `ContentUnavailableView` iCloud sign-out screen with Open Settings + Retry
+- [x] `ChatBlocksView.swift`: cached `ChatMarkdown` block rendering (headings, horizontal-scrolling code blocks with Copy, nested lists, blockquotes, hairlines, tabular-nums tables), collapsible multi-tool step ledgers, interactive `AskQuestion` cards, refined permission `ScreenPrompt` cards with concentric geometry, and live working step ledger with inline Stop
+- [x] `SessionDetailView.swift`: smart scroll anchoring (no scroll hijack) + floating "Jump to Latest" pill, centered editorial reading measure (≤ 680 pt) on wide screens, Duo-native Liquid Glass toolbars (`Label` title+symbol, `ToolbarItemVisibilityPriority`, `ToolbarOverflowMenu`, `.prefersToolbarItems`, no custom bar fill), visible voice dictation toggle + 44 pt composer targets, `.safeAreaInset` terminal composer + quick terminal key strip (`Esc`, `Tab`, `^C`, `↑`, `↓`, `⏎`), scroll-anchored `MirrorTextView`, HIG `UsageLimitsSheet` with Done button
+- [x] `SessionListView.swift` + `DemoData.swift`: remove landscape override so iPhone Duo inner portrait uses native `NavigationSplitView` (sidebar ~280 pt + readable detail ≥ 360 pt), `@SceneStorage` selection + auto-select on unfold, content-first sessions list with inline offline/error banner (hidden when healthy), CLS-free cold-load skeleton, confirmation before closing working sessions, focused `NewRequestSheet` (example prompt chips + voice dictation), `SettingsSyncSheet`, rich demo fixtures
+- [x] Verify: `xcodegen generate`, Simulator build (`KnifeiOS`), signed device build (`make ios`, `com.zelig.knifeterminal.ios`), `KnifeKit` tests 64/64, iPhone Duo Simulator launch, and visual inspection across iPhone 18 Pro (light, dark, list, chat, AskQuestion, permission card, terminal + key strip, usage sheet, new request, settings, 200% Dynamic Type) and regular-width 2-pane split view (light + dark).
+
+**Review.** Caught and fixed during live screenshot review: (1) `trackBottomAnchor` used raw `contentOffset.y` instead of `visibleRect.maxY` and settled before initial bottom scroll, causing a false "Jump to Latest" pill; (2) redundant status pills inside already-grouped session rows wrapped into tall ovals at 200% Dynamic Type; (3) `.borderedProminent` inside Liquid Glass sheet toolbar made disabled "Send" dark-on-dark, and dark-mode `.borderedProminent` buttons used white on light periwinkle; (4) `Active Step` duplicated the tail tool row and needed vertical stacking at 200% text; (5) regular-width `.sidebar` selection contrast + `ProjectRow` badge squeezing narrow project names. Not tested live on physical hardware (not installed to `EC PRO`, live CloudKit sync, live microphone dictation, live physical Duo fold/flex poses).
+
+# agy on the HQ mini in New York (2026-12-17)
+
+Why: agy refuses with "User location is not supported" from China; Google labels Astrill's exits (Tokyo, LA, Miami) as China.
+
+- [x] `agy-nyc` command in ~/Code/tools/agy-nyc (ssh + tmux on the mini), linked from ~/.local/bin; 16 tests with stand-ins
+- [x] AgyNYC.swift: session naming and path → project; not an `Agent` (the tab runs ssh: no hooks, titles or debates)
+- [x] Entry points: + new tab (click and right-click), group header +, project right-click, Shell menu ⌃⌥⌘T
+- [x] Left out: "new agent ▾" / debates, and opening from the phone
+- [x] Restores by its own session name (`agy-nyc -s <name>`), dormant tabs wait like other agents (TabTier.defersRestore)
+- [x] Built; installed in Knife Terminal.app only (not Knife 2). Uncommitted, like the December work around it
+- [ ] Relaunch and click through the menus
+- [ ] A real session on the mini: needs Astrill off; Tailscale without Astrill not yet tried
+
+# Start a Codex session by right-clicking (2026-12-18)
+
+- [x] Sidebar project row right-click (`ProjectChatsMenu`): `new codex chat` (beside `new chat` and `new agy chat`)
+- [x] Sidebar `+ new tab` (click and right-click): `New Codex Tab` / `new codex tab` (`⌃⇧⌘T`)
+- [x] Tab group header (right-click the header row or `+`, plus click `+`): `New Codex Session` (and `New Claude Session` / `New agy Session` on header right-click above `Fold All Groups`)
+- [x] `Shell` menu: `New Codex Tab` (`⌃⇧⌘T`)
+- [x] Tab row right-click already has `Open Agent Here ▸ Codex`
+- [x] Built and installed to `/Applications/Knife Terminal.app` (`make install-mac`), signature verified, `KnifeKit` tests 66/66, `codex` verified in clean login shell; not relaunched (session runs inside Knife)
+- [ ] Hands-on after relaunch: right-click a project row, repo group header / `+`, and `+ new tab` to launch Codex and verify relaunch restores with `codex resume --last`
+
+# Multi-agent collaboration upgrade + Che-Wei upstream v1.4.45–v1.4.60 port (2026-12-18)
+
+## Part 1: Two-model collaboration (`knife-debate.sh`, `knife-stream.py`, `knife-input.py`)
+- [x] `knife-input.py`: raw-mode PTY composer with bracketed paste (multi-line pastes stay one prompt), `Alt+Enter`/`Ctrl+J`/`\`+Enter multi-line, persisted `input_history.json`, `Ctrl-C` clears/cancels without killing the session
+- [x] `knife-stream.py`: captures native session IDs (`claude` `session_id`, `codex` `thread_id`, `agy` `conversation_id`, `gemini` `session_id`), emits final `result` when non-streamed, strips startup noise, detects quota/rate-limit/auth failures (`.failed` marker)
+- [x] `knife-debate.sh`: new `pair` (**Build + Review**) mode (lead builds, exact turn-scoped SHA-256 diff works even on dirty repos, reviewer inspects in read-only sandbox, up to 2 fix+review rounds until `LGTM`); persistent per-agent resume across turns (with stale-session fresh fallback); fixed debate plan amnesia + `yes`/`p`/`r [note]`/`1`/`2`/`n` prompt; parallel `together` waves + diff review; removed DECSTBM scroll-region corruption; file-backed quota failover; slash commands (`/solo`, `/pair`, `/debate`, `/together`, `/<agent>`, `/mode`, `/swap`, `/status`, `/retry`, `/reset`, `/help`, `/exit`)
+- [x] Swift integration: `TeamMode.pair` (`Build + Review`), 1-click 2-model presets (`Claude + Codex`, `Claude + agy`, `Codex + agy`) in `AgentMenuItems`, persistent `KNIFE_DEBATE_DIR` launcher files in `AppModel.agentOptions`, fixed `Agent.launcherBody` regex for unquoted paths
+- [x] Verified: 30/30 end-to-end PTY, stream-parser, and mock-agent tests pass
+
+## Part 2: Port Che-Wei upstream `v1.4.45`–`v1.4.60` (`8793e62..38bda3f`)
+- [x] `KnifeKit`: `ScreenPrompt` (cursor/confirm/select/question/yes-no), `KeyEcho`, `BoardTask`, `WidgetSnapshot` (App Group parameterized via `KnifeAppGroup`), `StyledScreen` cursor ANSI, `UsageLimit.resetDate`, `ChatTranscript` (`secs`, `earlierId`/`merged`, `zen`, preserving `Format.agy`), `CloudSync` (`tabId` alerts, `keySeparator`, `sendMore`, `fetchTab`, rows-first fetch keeping `styled` so Active/Dormant stays fresh)
+- [x] `macOS`: `Board.swift` task Kanban + checklists + inline prompt cards (`tasks` / `⌘⌥K`, coexists beside `BoardView.swift` recaps `⌘⇧B`); `ChatPane` zen mode, `⌘'` cite, fork session, turn duration + live timer, `↑`/`↓` prompt recall, `⌘S` stash, `⌘⏎` send+next (skipped upstream minimap to preserve `PromptRail`); `ContentView` `⌘K` open-tab search, Fork Session, Open Claude in a Worktree, `RemoteNote` overlay, scrollable footer with `tasks`/`zen`/auto-resume on limit reset; `TabModel`/`AppModel`/`SyncPublisher`/`Collab` live `workingSince`/`idleSince`, `needsYou`/`lastPrompt`, `press`/`pick` via `whenAgentUp`, ordered outbox + `KeyEcho` + `Typed` dedup
+- [x] `iOS` + `KnifeWidget`: `KnifeWidget` target (Home + Lock Screen widget, `knife://tab/<id>` deep link, App Group entitlements for CW&T and Zelig), `MirrorStore` disk-backed outbox + rows-first fetch + `Load Earlier Messages` + `WidgetSnapshot` writes, `SessionDetailView` zen toggle in overflow menu + `Load Earlier Messages` + Duo `ComposeField` fix, `project.yml` bumped to `1.4.60` (`1.1.14`) and `local.mk` updated with per-target `KNIFE_IOS_*` / `KNIFE_WIDGET_ENTITLEMENTS` flags
+- [x] Preserved Eddie's fork features: `BoardView` recaps, `ZachTabRow`/`WorkStatus`, `AgyNYC`, `AgyTitles`, `PromptRail`, `FolderTrust`, `Instance` (Knife 2), Codex right-click menus, and iOS HIG/Duo redesign + `SessionGrouping`
+- [x] Verified: `KnifeKit` `swift test` 76/76 pass; `make install-mac` installed `/Applications/Knife Terminal.app` (`1.4.60` / `1.1.14`, `codesign --verify --deep --strict` OK, `knife-input.py`/`knife-debate.sh`/`knife-stream.py` bundled & executable); `KnifeiOS` + `KnifeWidget` compile cleanly for Simulator (`BUILD SUCCEEDED`). Not relaunched (session runs inside Knife).
+- [ ] iOS device install (`make install-ios`): headless `xcodebuild` reported no Xcode account to auto-provision the new `group.com.zelig.knifeterminal` App Group + `com.zelig.knifeterminal.ios.widget` profile; open `apple/KnifeTerminal.xcodeproj` in Xcode once (signed into team `5VY7X6W92A`) to provision them, then run `make install-ios`.
+- [ ] Hands-on after relaunch: try `Build + Review` (`Claude + Codex`), `⌘⌥K` Task Board alongside `⌘⇧B` Session Board, `zen` / `⌘'` cite / `↑` recall / `⌘S` stash in Chat, `⌘K` open-tab search, Fork Session & Worktree right-click items, and `make install-mac-2` if you also want Knife 2 updated.
+
+# Native Multi-Agent Team UI + PTY Staircase & agy Hang Fixes (2026-12-21)
+
+- [x] **PTY staircase & dead Ctrl-C root fix:** `TabModel.stopForeground` restores sane PTY `termios` (`OPOST|ONLCR`, `ISIG|ICANON|ECHO|IEXTEN`, `ICRNL`) and disables bracketed paste (`\e[?2004l`) after killing a raw-mode agent; `knife-input.py` keeps `OPOST|ONLCR` enabled (no `tty.setraw`), catches `SIGTERM`, uses `TCSANOW`, and sanitizes termios on exit; `knife-debate.sh` calls `stty opost onlcr isig icanon echo icrnl` on start, after input, and on exit.
+- [x] **Structured events + atomic controls + `agy` timeout:** `knife-debate.sh` & `knife-stream.py` emit append-only NDJSON (`$KNIFE_DEBATE_DIR/events.jsonl`), check `$KNIFE_DEBATE_DIR/control/skip.<agent>` and `control/cancel` inside `track()` so stuck models can be skipped without affecting sibling runs, and pass `--dangerously-skip-permissions --print-timeout ${KNIFE_AGY_TIMEOUT:-180s}` to headless `agy` (still wrapped in `ro()` sandbox for read-only turns).
+- [x] **Terminal fallback renderer (`knife-render.py`):** real terminal width word-wrapping (capped at 92 cols), clean ANSI Markdown (headings, bold/italic, inline code, hanging-indent bullets, framed code blocks, tables), single header rule per agent card (no repeated `▌agent` per-line gutter spam or interleaved parallel prose), hidden cursor during status spinner.
+- [x] **`KnifeKit` `MultiAgentState.swift` + tests:** pure incremental NDJSON `MultiAgentLogReader` + `MultiAgentSession` / `MultiAgentTurn` models (4 new tests; 80/80 KnifeKit tests pass).
+- [x] **Native SwiftUI `MultiAgentPane.swift`:** auto-opens for multi-agent tabs (toggleable to raw Terminal via header button, footer `terminal | team`, or `⌘⌥C`), side-by-side 2-column comparison on wide windows + tabbed switching for 3+ models or narrow widths, editorial Markdown rendering + clickable links + copyable code blocks, collapsible per-agent step ledgers & git diffs, live ticking timers, per-agent **Skip** + **Stop Turn** buttons, Consensus card, clickable **Apply & Review / Apply / Pick Agent / Steer Round… / Keep Plan** bar, and multi-line composer with slash autocomplete, `↑`/`↓` recall, `⌘S` stash, and sidebar prompt inserts.
+- [x] **Verified:** `KnifeKit` `swift test` 80/80 pass; expanded multi-agent suite 37/37 pass (including poisoned `-opost -isig` PTY healing, `knife-render.py` wrapping/formatting, `events.jsonl`, and atomic `control/skip.codex`); `make install-mac` installed `/Applications/Knife Terminal.app` (`codesign --verify --deep --strict` OK, all 5 `knife-*` scripts bundled & executable); headless `--qa team` PNG screenshots visually inspected in Dark 2-col, Light 2-col, and Dark 3-agent modes (polished double chevron, light-mode amber contrast, tabular timers, disabled Send button). Not run live in the running app yet (session runs inside Knife).
+- [ ] Hands-on after relaunch: open a 2-model or 3-model tab (`Claude + Codex` or `agy + Codex + Claude`), verify native `MultiAgentPane`, try `Columns`/`Tabs`, `Skip` on a slow model, clickable `Apply & Review` / `Steer Round…`, and `Terminal` toggle (`⌘⌥C`).
+
+# Frontier Model Badges + Personal Two-Account Claude Router (`clauto`) (2026-12-21)
+
+- [x] **Per-lab frontier model visibility:** `knife-stream.py`, `knife-debate.sh`, `MultiAgentState.swift`, and `MultiAgentPane.swift` capture both configured and live resolved models across Claude (`settings.json` + `stream-json` `system/init`), Codex (`~/.codex/config.toml`), agy (`~/.gemini/antigravity-cli/settings.json`), and Gemini, displaying model pills in the header bar, agent tab chips, response cards, and terminal renderer.
+- [x] **`clauto` personal account router (`apple/Resources/clauto.py`, `clauto-hook.py`, `~/.local/bin/clauto`):**
+  - Standard-library only; official `claude` CLI per account (`~/.claude` with `CLAUDE_CONFIG_DIR` unset + `~/.claude-worker` with `CLAUDE_CONFIG_DIR=~/.claude-worker`); no token ever leaves its folder.
+  - Zero-cost usage reads via `claude -p "/usage"`, soonest weekly reset picked first; skips signed-out, paid extra usage, `<10%` weekly left (`>=90%`), `>85%` 5h window, full model-specific weekly bucket (e.g. `fable: 100%`), or accounts left earlier before reset.
+  - Near-limit auto-handoff: `--settings` installs `clauto-hook.py` (`PostToolUse`/`UserPromptSubmit`/`Stop`) + `--append-system-prompt-file` standing wrap-up instruction; reminds at 90%, wraps up at 95%, coordinates moves serially under `fcntl.flock` (`~/.knife/router/handoff.lock`), max 6 moves/hour, never answers Claude questions, sends plain `SIGTERM`, builds a zero-model-call recap from local JSONL (last 10 user msgs, last 10 replies, edited files, open todos), syncs project memory & folder trust, preserves `--permission-mode`/`--model`, and starts a fresh session on the next account reading the recap.
+- [x] **Native Knife integration (`ClaudeAccounts.swift` + multi-account plumbing):**
+  - Single Knife Terminal now handles both personal accounts (`~/.claude` and `~/.claude-worker`): `HooksInstaller` hooks both `settings.json` files, `TabTrust` settles both `.claude.json` files, `Projects`, `RecentChats`, and `TranscriptReader` merge both accounts (resuming each chat in its own `CLAUDE_CONFIG_DIR`), `TabModel.agentProcessesByShell` traces 2–3 hops through `clauto`, and `knife-debate.sh` picks the best Claude account automatically on turn 1.
+  - Footer `claude: auto ▾` picker shows live `/usage` for both accounts and switches between **Auto Router**, **Account 1**, and **Account 2**; right-click menus (`+ new tab`, project rows) also offer explicit Account 1 / Account 2 picks.
+- [x] **Verified:** `test_clauto.py` 26/26 pass (all selection rules, recap/memory/trust sync, and full end-to-end 95% auto-handoff); `test_multi_agent.py` 37/37 pass; `KnifeKit` `swift test` 80/80 pass; live `clauto status` confirmed both real accounts (`Account 1` `wk 60% · 5h 3% · fable:100%`, `Account 2` `wk 7% · 5h 7% · fable:13%`); `make install-mac` installed `/Applications/Knife Terminal.app` (signed, `clauto.py` + `clauto-hook.py` + all 5 `knife-*` scripts executable); updated Retina QA previews visually verified.
+- [ ] Hands-on after relaunch: check the `claude: auto ▾` footer menu showing both accounts' live usage, open a new Claude tab (routes via `clauto`), test switching to Account 2 directly, and check frontier model pills in a multi-agent tab.
+
+# Per-Agent Model & Effort Pickers + agy Timeout / Bare `/pair` Fixes (2026-12-21)
+
+- [x] **Shared catalog & per-tab overrides (`apple/macOS/TeamModelCatalog.swift`):** reads live Codex models/reasoning levels from `~/.codex/models_cache.json`, Claude models/efforts from `ChatTranscript`, live `agy models` grouped by family+effort (`Gemini Neon`, `Gemini Carbon`, `Gemini Helium`, `Gemini Hydrogen`, `Orchestrator`, `Claude Opus/Sonnet 5.5`), and Gemini models; persists per-tab choices atomically to `$KNIFE_DEBATE_DIR/overrides.json` with shared `@Published` state so header pills and footer picker stay in instant sync.
+- [x] **Interactive UI in both places:**
+  - `MultiAgentPane.swift`: top header model pills (`Gemini 4 Neon (XHigh) ▾`, `gpt-6.3-astra · persistent ▾`, etc.) are clickable dropdowns for Model, Effort, Claude Account, and Use CLI Default.
+  - `ContentView.swift` (`AgentPicker`): multi-agent footer menu (`agy + codex · auto ▾`) includes a `Model & Effort` section with per-agent submenus.
+- [x] **Runner integration (`knife-debate.sh`, `knife-stream.py`):** reads `$S/overrides.json` on every invocation (applying `--model`/`--effort` + account switch for Claude while protecting Haiku triage, `-m`/`-c model_reasoning_effort` on both `codex exec` and `codex exec resume`, `--model`/`--effort` for `agy`, `-m` for `gemini`), adds `/model <agent> <m>` and `/effort <agent> <e>` slash commands, preserves `KNIFE_EFFORT` in resolved model labels, handles bare `/pair`, `/debate`, `/together`, `/auto` as mode switches instead of prompts, and raises default `KNIFE_AGY_TIMEOUT` from `180s` to `600s`.
+- [x] **Diagnosed `agy` 3m0s timeout root cause:** `agy --log-file` proved two global MCP servers (`ramp-mcp` and `walden` at `https://walden-dashboard.vercel.app/api/mcp`) hang connecting on cold `agy -p` startup (`MCP: 2 server(s) still connecting after 30s: ramp-mcp, walden`), blocking every headless turn for 5 minutes until `agy`'s internal MCP timeout; paired with the old 3-minute `KNIFE_AGY_TIMEOUT`, every `agy` turn timed out before printing a token.
+- [x] **Verified:** `test_multi_agent.py` 45/45 pass (including overrides for all 4 CLIs, triage guard, resumed codex overrides, and bare `/pair`), `test_clauto.py` 26/26 pass, `KnifeKit` `swift test` 80/80 pass; `make install-mac` installed signed `/Applications/Knife Terminal.app` (`codesign --verify --deep --strict` OK); headless `--qa team` PNGs visually verified in dark 2-col, dark 3-agent, and light 2-col.
+- [ ] Hands-on after relaunch: click header model pills and bottom-right `AgentPicker` → `Model & Effort` submenus to switch models/efforts live; optionally disable `ramp-mcp`/`walden` MCPs or run `agy server start` to eliminate the 5-minute cold MCP startup stall in `agy`.
+
+
+# Chief — Multi-Runtime Coding Session Orchestrator (2026-12-24)
+
+Spec: `docs/superpowers/specs/2026-12-24-chief-design.md`  
+Phase 1 Plan: `docs/superpowers/plans/2026-12-24-chief-phase1.md`
+
+- [x] **Phase 1.1:** Scaffold `chief/` (Node 22+ TS, zero native deps via `node:sqlite`), domain types & Finder-safe config
+- [x] **Phase 1.2:** SQLite store (`~/.knife/chief.sqlite`, WAL, partial unique `action_key`, separate `autonomy` vs `is_focused`)
+- [x] **Phase 1.3:** Hard-coded Policy Engine + Zero-Token State Machine + Stall Ladder + Circuit Breaker + tests
+- [x] **Phase 1.4:** Git Checkout Collision Detector & Worktree Inspector + temp-repo tests
+- [x] **Phase 1.5:** Knife socket verbs (`tab list`, `tab focused`, `tab focus`, `tab open-agent`, `tab close`) + off-main Chief notifier + `KnifeClient`
+- [x] **Phase 1.6:** Read adapters for Claude Code (Acc 1 & 2), Antigravity (`conversation_summaries.db` + `lsof +d`), and Codex (`state_5.sqlite` + `queue_1.sqlite` + rollouts)
+- [x] **Phase 1.7:** `0600` Unix socket IPC server (`~/.knife/chief.sock`), shadow orchestrator loop, CLI (`chief status --once`), and `launchd` template
+- [x] **Phase 1.8:** `KnifeKit` `ChiefModels` + `ChiefFreeze` + `swift test`
+- [x] **Phase 1.9:** Knife macOS `ChiefClient`, `ChiefFaces`, `ChiefView`, footer `chief` / `⌘⇧M`, and `TabModel.autoAnswer` suppression guard
+- [x] **Phase 1.10:** Headless `--qa chief` renders (light, dark, narrow, 200% scale under `env -i`), `make mac`, and live read-only `chief status --once` smoke check
+  - **Phase 1 Review:** `chief` TS typecheck/build clean + 22/22 `vitest` tests pass; `KnifeKit` 83/83 `swift test` pass; `make mac` `BUILD SUCCEEDED` (not installed over running `/Applications/Knife Terminal.app`); live `chief status --once` discovered 18 live threads across Claude (Acc 1 & 2), Antigravity, and Codex in shadow mode; `--qa chief` PNGs verified in dark, light, narrow, and 200% scale under stripped `env -i`.
+- [x] **Phase 2:** Enable `live` mode autopilot, Knife `tab type/key/open-agent/close`, `codex queue`, safe `agy` actions, stateless LLM triage brain (`agy --server` + `clauto pick --json` fallback + hourly cap), and full `Needs You` resolution flow
+- [x] **Phase 3:** End-to-end Goal orchestration, always-isolated `chief/<slug>` worktrees (`base_ref` + `.vercel/` copy), repo `verify` skill/command gate, independent cross-model critic (`claude` ↔ `agy`/`codex`), concurrency cap (4), automatic finished tab teardown, `Create Draft PR`, `Open Worktree`, and safe `chief gc`
+  - **Phases 2–3 Review:** `chief` TS typecheck/build clean + 26/26 `vitest` tests pass (including real git-repo E2E on non-`main` `dev` branch testing spawn → trust clear → verify bounce → cross-model critic bounce → clean teardown → draft PR → worktree GC, plus verify-exhaustion open-tab escalation); `KnifeKit` 83/83 `swift test` pass; `make mac` `BUILD SUCCEEDED`; `--qa chief` dark & light PNGs verified with `Create Draft PR` + `Open Worktree` and improved disabled-button legibility.
+- [x] **Install & Launch:** backed up `/Applications/Knife Terminal.app` to `Knife Terminal-backup-20261224-125529.zip`, installed signed build (`codesign --verify --deep --strict` OK), installed & bootstrapped `com.zelig.chief` LaunchAgent (`~/.knife/chief.sock` 0600 live in Shadow Mode, linked `~/.local/bin/chief`), verified `session.json` before relaunch — awaiting Eddie's relaunch of Knife Terminal.
+- [x] **Per-Project Chief + File-Overlap Radar + Integration Refinery (`chief/integrate`):**
+  - Added `project_integrations` SQLite table + `projectKey` parity with Knife's `Repos.normalize(remote:)` (`github.com/owner/repo`), live sibling file-overlap radar (`projectIntegrator.ts`) with idempotent `overlap_notice` coordination, shared `chief/integrate` worktree merging with combined `verify` + auto-fix bounce (max 2 rounds), `goal.batchCreate`, and `project.{openIntegration,createCombinedPr,syncIntegration,resetIntegration}` RPCs.
+  - Added per-project `chief` orchestrator row at the top of each repo group in Knife's sidebar (`ContentView.swift`), project switcher pills, Integration Refinery + File-Overlap Radar card, and multi-line concurrent idea spawner in `ChiefFaces.swift` / `ChiefView.swift`.
+  - **Review:** `chief` build + 29/29 `vitest` tests pass (including sibling overlap detection, semantic combined-build break after clean textual merge, and textual conflict detection); `KnifeKit` 84/84 `swift test` pass; `make mac` `BUILD SUCCEEDED`; `--qa chief-project` dark & light PNGs visually verified. Awaiting Eddie's OK to install updated `/Applications/Knife Terminal.app` and bounce `com.zelig.chief`.
+- [ ] **Phase 4:** Knife iOS CloudKit mirror + HQ Mac mini (`im-hq-tv-1`) authenticated Tailscale remote adapter
+
+# Usage panel: chat cost + a column per AI account (2026-12-24)
+
+From Zach's desktop app ("i specifically liked the usage limits and costs"); Eddie: "it should work with all my ai
+accounts they should be their own column". Tree snapshot from before: `refs/backup/pre-usage-panel`.
+
+- [x] `KnifeKit/AccountUsage.swift` + 5 tests: status line payload, `codex app-server` account/rateLimits/read, `agy usage --json`
+- [x] `macOS/UsagePanel.swift`: This chat (context, cost, time, lines), then Claude 1, Claude 2, Codex, Antigravity, Cursor
+- [x] Footer `usage`, View › Toggle Usage Panel (⌥⌘U), socket verb `status <tab> <json>`, `--qa usage [--live]`
+- [x] `~/.claude/statusline.sh` (outside the repo) forwards its payload to the tab's Knife; backup `.bak-20261224`
+- [x] Verified: KnifeKit 89/89, `make mac`, live limits for 4 accounts under `env -i`, PNGs light/dark/narrow/200%, the
+  status line's message received whole on a test socket. Not run in the live app.
+- [x] Eddie: "yes" to today's totals + a mute button. `KnifeKit/TokenLedger.swift` (+3 tests) counts tokens by model from the
+  transcripts, incrementally (4 s first pass, 0.06 s after); its price formula matches Claude Code's recorded costUSD to the cent,
+  and today's totals match a separate Python count. Prices are a hand-kept list read 2026-12-24: a new model shows "no price"
+- [x] Footer alerts button: off → sets up the hooks; then on ↔ muted (`chime` default; it was already "none" here, so it starts muted)
+- [x] KnifeKit 93/93; installed over 1.4.60 (Eddie's OK), previous app: `Knife Terminal-backup-20261224-195034.zip`. Not relaunched, not committed
+- [ ] After Eddie relaunches, by hand: cost appears after a reply, "this tab" follows the tab, ⌥⌘U, alerts muted ↔ on
+- Cursor's CLI reports no usage: that column links to cursor.com. Codex and agy report no dollar cost.

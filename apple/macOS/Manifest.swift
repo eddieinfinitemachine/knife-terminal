@@ -18,12 +18,12 @@ enum Manifest {
         return String(raw.map { $0.isLetter || $0.isNumber ? $0 : "-" })
     }()
 
-    /// Tab ids start here so two Macs publishing to the same zone never collide
+    /// This Mac's block of tab ids starts here, so two Macs publishing to the same zone never collide
     /// (Tab records are "tab-<id>" and Input/Seen/Close records carry the id):
     /// a stable hash of the machine name × 10000. Ids are opaque everywhere else.
     static let tabIdBase = TabIds.base(machine: machine)
 
-    static func owns(_ tabId: Int) -> Bool { (tabIdBase..<tabIdBase + 10_000).contains(tabId) }
+    static func owns(_ tabId: Int) -> Bool { (tabIdBase..<tabIdBase + TabIds.blockSize).contains(tabId) }
 
     /// Other machines' lists, as last fetched from CloudKit (record name → refs).
     static var remoteLists: [String: [ProjectRef]] = [:]
@@ -155,9 +155,14 @@ enum Manifest {
     }()
     private static var generating = false
     private static var queue: [(path: String, remote: String)] = []
+    /// Remotes whose generation failed this launch. Never retried until relaunch:
+    /// the sidebar asks on every render, so retrying turns one failure into a
+    /// spawn loop (a `claude -p` per second, ~10 API connections each).
+    private static var failed: Set<String> = []
 
     static func description(for path: String, remote: String) -> String? {
         if let d = descriptions[remote] { return d }
+        if failed.contains(remote) { return nil }
         if let d = readmeParagraph(path) { descriptions[remote] = d; saveDescriptions(); return d }
         if !queue.contains(where: { $0.remote == remote }) { queue.append((path, remote)); generateNext() }
         return nil
@@ -189,7 +194,9 @@ enum Manifest {
         queue.removeFirst()
         Task.detached {
             let prompt = "In one specific sentence (max 25 words), say what the software project in \(next.path) does — look at its README, manifest, and top-level source. Reply with the sentence only."
-            let out = run(["claude", "-p", "--model", "haiku", "--output-format", "text", "--add-dir", next.path, prompt],
+            // The prompt goes before --add-dir: that flag is variadic and would
+            // swallow a trailing prompt as a second directory (exit 1, no output).
+            let out = run(["claude", "-p", prompt, "--model", "haiku", "--output-format", "text", "--add-dir", next.path],
                           cwd: dir + "/router", timeout: 180)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             await MainActor.run {
@@ -197,6 +204,8 @@ enum Manifest {
                     descriptions[next.remote] = out
                     saveDescriptions()
                     Task { await AppModel.shared.sync?.publishProjectsIfChanged() }
+                } else {
+                    failed.insert(next.remote)
                 }
                 generating = false
                 generateNext()
@@ -210,19 +219,75 @@ enum Manifest {
     }
 
     /// Run a command through the login shell (so `claude`/`gh` on the user's PATH resolve).
-    nonisolated static func run(_ argv: [String], cwd: String? = nil, timeout: TimeInterval = 20) -> String? {
+    /// `stdin` is piped in and closed; `env` is added to the app's environment. Blocks: call it off
+    /// the main thread (every caller does: GitInfo.load, the description and recap tasks, --qa).
+    nonisolated static func run(_ argv: [String], cwd: String? = nil, timeout: TimeInterval = 20,
+                                stdin: Data? = nil, env: [String: String] = [:]) -> String? {
         if let cwd { try? FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: TabModel.userShell())
+        // -lc, not -lic: the rc can define a `claude` function (this user's can exec codex) that
+        // must not stand in for the binary here. The PATH is the interactive one, resolved once.
         p.arguments = ["-lc", argv.map(shellQuote).joined(separator: " ")]
         if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-        p.standardInput = FileHandle.nullDevice
+        p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }.merging(["PATH": userPATH]) { $1 }
+        let input = stdin.map { _ in Pipe() }
+        p.standardInput = input ?? FileHandle.nullDevice
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return nil }
+        if let input, let stdin {
+            // Written on its own thread: a payload bigger than the pipe's buffer blocks until the
+            // child reads it, while this thread must be draining stdout. A child that exits without
+            // reading it all gets EPIPE, not a SIGPIPE that would kill the app.
+            let w = input.fileHandleForWriting
+            _ = fcntl(w.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global().async { try? w.write(contentsOf: stdin); try? w.close() }
+        }
         let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit(); killer.cancel()
         return p.terminationStatus == 0 ? String(data: data, encoding: .utf8) : nil
+    }
+
+    /// The PATH the user's interactive shell builds. A Finder-launched app gets launchd's
+    /// /usr/bin:/bin:/usr/sbin:/sbin, and a login shell that isn't interactive skips .zshrc, which
+    /// is where ~/.local/bin (claude) is often added: every `claude -p` failed, "command not found".
+    /// A static let is initialised once, thread-safely, on first use: off the main thread, by run.
+    nonisolated static let userPATH: String = interactivePATH() ?? fallbackPATH()
+
+    /// `$SHELL -lic` printing PATH between markers (rc files may print banners of their own);
+    /// nil when it fails or takes over 5 s. Read on its own thread with a deadline, since
+    /// something the rc starts in the background could hold the pipe open past the shell's exit.
+    nonisolated private static func interactivePATH() -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: TabModel.userShell())
+        p.arguments = ["-lic", "echo __KNIFE_PATH_START__; /usr/bin/printenv PATH; echo __KNIFE_PATH_END__"]
+        p.standardInput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        let pipe = Pipe(); p.standardOutput = pipe
+        final class Box: @unchecked Sendable { var data = Data() }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        do { try p.run() } catch { return nil }
+        DispatchQueue.global().async { box.data = pipe.fileHandleForReading.readDataToEndOfFile(); done.signal() }
+        guard done.wait(timeout: .now() + 5) == .success else {
+            // the reader is left to finish on its own: closing the handle under it would throw
+            if p.isRunning { p.terminate() }
+            return nil
+        }
+        let lines = (String(data: box.data, encoding: .utf8) ?? "").components(separatedBy: .newlines)
+        guard let a = lines.firstIndex(of: "__KNIFE_PATH_START__"), let b = lines.firstIndex(of: "__KNIFE_PATH_END__"),
+              b == a + 2 else { return nil }
+        let path = lines[a + 1].trimmingCharacters(in: .whitespaces)
+        return path.isEmpty ? nil : path
+    }
+
+    /// The process PATH with the usual user bin folders in front, those that exist.
+    nonisolated private static func fallbackPATH() -> String {
+        let home = NSHomeDirectory()
+        let extra = [home + "/.local/bin", home + "/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+            .filter { FileManager.default.fileExists(atPath: $0) }
+        let base = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        return (extra + [base]).joined(separator: ":")
     }
 }

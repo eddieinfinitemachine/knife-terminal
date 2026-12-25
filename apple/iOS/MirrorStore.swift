@@ -1,3 +1,4 @@
+import WidgetKit
 import SwiftUI
 import UIKit
 import CloudKit
@@ -52,7 +53,9 @@ final class Compose {
 @Observable
 final class SessionUIState {
     let compose = Compose()
-    var showTerminal = false
+    var showTerminal: Bool {
+        didSet { UserDefaults.standard.set(showTerminal, forKey: "showTerminal") }
+    }
     var expandedTools: Set<String> = []
     var echoes: [SentEcho] = []
     var scrollAnchorID: String?
@@ -62,9 +65,23 @@ final class SessionUIState {
     var terminalLineRatio: Double = 1.0
     var askStep: [String: Int] = [:]
     var askPicked: [String: [Int: Set<Int>]] = [:]
-    var answeredPrompts: Set<String> = []
+    /// Prompt key → (tab.updatedAt when tapped, tap time). Expires after 15 s or when Mac replies with a newer screen.
+    var answeredPrompts: [String: (stamp: Date, at: Date)] = [:]
+    /// Earlier messages fetched from the Mac (persisted across iPhone Duo compact ↔ regular folds).
+    var held: [ChatMessage] = []
+    var askedEarlier: Date?
+
+    func isPromptAnswered(_ key: String, stamp: Date) -> Bool {
+        guard let hit = answeredPrompts[key] else { return false }
+        return hit.stamp == stamp && hit.at.timeIntervalSinceNow > -15
+    }
+
+    func markPromptAnswered(_ key: String, stamp: Date) {
+        answeredPrompts[key] = (stamp, Date())
+    }
 
     init(recordName: String) {
+        self.showTerminal = UserDefaults.standard.bool(forKey: "showTerminal")
         compose.key = "draft." + recordName
     }
 }
@@ -74,6 +91,7 @@ final class MirrorStore: ObservableObject {
     static let shared = MirrorStore()
 
     @Published var tabs: [MirroredTab] = []
+    @Published var openRequest: String?   // a tapped push or widget: the tab record to show
     @Published var projectLists: [String: [ProjectRef]] = [:]   // one manifest slice per Mac
     var projects: [ProjectRef] { ProjectRef.merge(Array(projectLists.values)) }
     @Published var pendingJob = false
@@ -88,7 +106,7 @@ final class MirrorStore: ObservableObject {
     @Published var pendingInputCount = 0
 
     private static func sortedTabs(_ list: [MirroredTab]) -> [MirroredTab] {
-        list.sorted { $0.updatedAt != $1.updatedAt ? $0.updatedAt > $1.updatedAt : $0.order < $1.order }
+        list.sorted { $0.activityDate != $1.activityDate ? $0.activityDate > $1.activityDate : $0.order < $1.order }
     }
 
     init() {
@@ -103,10 +121,39 @@ final class MirrorStore: ObservableObject {
     /// Lazy so Demo/Simulator launches never trap in `CKContainer(identifier:)` without entitlements.
     private lazy var cloud = CloudSync(role: "ios")
     private var started = false
-    private var pendingInputs: [(tab: MirroredTab, text: String)] = [] {
-        didSet { set(\.pendingInputCount, pendingInputs.count) }
+    /// Typed, not yet accepted by iCloud. On disk, so a relaunch still sends it; `ts` goes up
+    /// with every attempt, which is how the Mac knows a retry from a second input.
+    private struct Outgoing: Codable { var tabId: Int; var share: SharedZone?; var text: String; var ts = Date() }
+    private var pendingInputs: [Outgoing] = [] {
+        didSet {
+            set(\.pendingInputCount, pendingInputs.count)
+            try? JSONEncoder().encode(pendingInputs).write(to: outboxURL, options: .atomic)
+        }
     }
+    private var outboxURL: URL { cacheURL.deletingLastPathComponent().appendingPathComponent("outbox.json") }
+    // ─── Rows first: list sync skips large `chat` blobs; the viewed tab fetches whole ───
+    private var staleChats: Set<String> = []
+    private var viewing: String?
     private var sessionStates: [String: SessionUIState] = [:]
+
+    func setViewing(_ id: String?) {
+        viewing = id
+        if let id, staleChats.contains(id) { Task { await refresh() } }
+    }
+
+    /// Ask the Mac for a longer stretch of this chat, then look for it.
+    func askEarlier(_ tab: MirroredTab) {
+        guard !DemoData.enabled else { return }
+        Task {
+            do { try await cloud.sendMore(tabId: tab.tabId) }
+            catch { syncError = "Request not sent: \(error.localizedDescription)"; return }
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .seconds(1))
+                staleChats.insert(tab.id)
+                await refresh()
+            }
+        }
+    }
 
     func uiState(for recordName: String) -> SessionUIState {
         if let existing = sessionStates[recordName] { return existing }
@@ -157,6 +204,10 @@ final class MirrorStore: ObservableObject {
             cloud.resetChangeToken()
         } else if !tabs.isEmpty {
             hasCompletedInitialSync = true
+        }
+        if let d = try? Data(contentsOf: outboxURL),
+           let waiting = try? JSONDecoder().decode([Outgoing].self, from: d) {
+            pendingInputs = waiting
         }
         CloudSync.log("startup: cached tabs=\(tabs.count)")
         await refresh()
@@ -254,7 +305,7 @@ final class MirrorStore: ObservableObject {
         await flushPendingInputs()
         step = "fetchChanges"
         var delta: ZoneDelta
-        do { delta = try await cloud.fetchChanges() }
+        do { delta = try await cloud.fetchChanges(rowsOnly: true) }
         catch {
             let isNet = (error as? CKError).map { [.networkUnavailable, .networkFailure].contains($0.code) } ?? true
             set(\.offline, isNet)
@@ -267,12 +318,30 @@ final class MirrorStore: ObservableObject {
         set(\.syncError, delta.more ? "Catching up…" : nil)
         catchingUp = delta.more
         if !delta.garbage.isEmpty { Task { try? await cloud.deleteRecords(delta.garbage) } }
+        // Rows-first keeps `styled` fresh (for lastActivity/dormant/UsageBar/ScreenPrompt) and skips `chat`;
+        // preserve cached `chat` for non-viewed tabs and fetch the viewed tab whole.
+        let held = Dictionary(tabs.map { ($0.id, $0) }) { a, _ in a }
+        for i in delta.tabs.indices {
+            if let h = held[delta.tabs[i].id] { delta.tabs[i].chat = h.chat }
+            staleChats.insert(delta.tabs[i].id)
+        }
+        step = "fetchTab"
+        if let id = viewing, staleChats.contains(id),
+           let row = delta.tabs.first(where: { $0.id == id }) ?? held[id],
+           row.share == nil {
+            delta.tabs.removeAll { $0.id == id }
+            if let full = try? await cloud.fetchTab(row) {
+                delta.tabs.append(full)
+                staleChats.remove(id)
+            }
+        }
         if delta.full || delta.more && liveQueried.timeIntervalSinceNow < -8 {
             liveQueried = Date()
             step = "queryLive"
             do {
                 let (live, names) = try await cloud.queryLive(since: delta.full ? nil : tabs.filter { $0.share == nil }.map(\.updatedAt).max())
                 delta.tabs += live.tabs
+                for t in live.tabs { staleChats.remove(t.id) } // the query brings tabs whole
                 delta.projects.merge(live.projects) { _, new in new }
                 delta.deletedTabRecordNames = delta.deletedTabRecordNames.filter { !names.contains($0) }
                     + tabs.filter { $0.share == nil && !names.contains($0.id) }.map(\.id)
@@ -293,19 +362,21 @@ final class MirrorStore: ObservableObject {
         for name in delta.deletedTabRecordNames { byId.removeValue(forKey: name) }
         for owner in delta.endedShares { byId = byId.filter { $0.value.share?.owner != owner } }
         tabs = Self.sortedTabs(Array(byId.values))
+        staleChats.formIntersection(byId.keys)
         if delta.full { projectLists = [:] }
         for (name, refs) in delta.projects { projectLists[name] = refs }
         for name in delta.deletedProjectRecordNames { projectLists.removeValue(forKey: name) }
         pendingOpens = pendingOpens.filter { path in !tabs.contains { $0.cwd == path } }
         saveCache()
+        if WidgetSnapshot(tabs: tabs).save() { WidgetCenter.shared.reloadAllTimelines() }
         step = "badge"
         await syncBadge()
     }
 
-    /// Keystrokes go up immediately; if offline they queue and flush on next refresh.
+    /// Keystrokes go up immediately; if offline they queue on disk and flush on next refresh.
     func send(_ text: String, to tab: MirroredTab) {
         if DemoData.enabled { return }
-        pendingInputs.append((tab, text))
+        pendingInputs.append(Outgoing(tabId: tab.tabId, share: tab.share, text: text))
         hurry?.cancel()
         hurry = Task {
             await flushPendingInputs()
@@ -324,7 +395,9 @@ final class MirrorStore: ObservableObject {
         flushing = true
         defer { flushing = false }
         while let next = pendingInputs.first {
-            do { try await cloud.sendInput(to: next.tab, text: next.text) }
+            // typed into a terminal: one that waited this long is no longer what you meant to send
+            if next.ts.timeIntervalSinceNow < -600 { pendingInputs.removeFirst(); CloudSync.log("dropped an input that waited over 10 min"); continue }
+            do { try await cloud.sendInput(tabId: next.tabId, share: next.share, text: next.text, ts: next.ts) }
             catch { syncError = "Unable to send message: \(error.localizedDescription)"; return }
             pendingInputs.removeFirst()
         }
@@ -417,7 +490,16 @@ final class MirrorStore: ObservableObject {
         Task { try? await cloud.saveProjects(refs, machine: ProjectRef.whereMachine) }
     }
 
-    /// Ask the Mac to open this project in a new tab (Claude Code or Codex).
+    /// Ask the Mac to open any repo folder path (matching a manifest project when known).
+    func openPath(_ path: String, name: String, agent: String = "claude") {
+        if let existing = projects.first(where: { $0.path == path }) {
+            openProject(existing, agent: agent)
+        } else {
+            openProject(ProjectRef(name: name, path: path), agent: agent)
+        }
+    }
+
+    /// Ask the Mac to open this project in a new tab (Antigravity, Claude Code, or Codex).
     func openProject(_ p: ProjectRef, agent: String = "claude") {
         pendingOpens.insert(p.path)
         if DemoData.enabled {
@@ -427,8 +509,13 @@ final class MirrorStore: ObservableObject {
             }
             return
         }
+        let encodedPath: String = switch agent {
+        case "agy": "agy:" + p.path
+        case "codex": "codex:" + p.path
+        default: p.path
+        }
         Task {
-            do { try await cloud.sendOpen(path: agent == "codex" ? "codex:" + p.path : p.path) }
+            do { try await cloud.sendOpen(path: encodedPath) }
             catch {
                 syncError = "Unable to open \(p.name): \(error.localizedDescription)"
                 pendingOpens.remove(p.path)
