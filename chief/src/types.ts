@@ -29,6 +29,17 @@ export interface JobEvent {
   at: number;
 }
 
+/** What a phone job is waiting to hear. An approval can only be given on the phone. */
+export interface OpenQuestion {
+  goalId: string;
+  conversationId: string;
+  messageId: string;
+  type: "question" | "approval";
+  text: string;
+  choices: string[];
+  exact: string | null;
+}
+
 export type GoalStatus =
   | "queued"
   | "planning"
@@ -311,4 +322,5 @@ export interface ChiefSnapshot {
   threads: ManagedThread[];
   decisions: DecisionRecord[];
   recentAudit: AuditEntry[];
+  questions?: OpenQuestion[];
 }

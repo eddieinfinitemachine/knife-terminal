@@ -141,4 +141,66 @@ describe("ChiefIpcServer & Shadow Orchestrator", () => {
       store.close();
     }
   });
+
+  it("keeps answering while git is slow, and doesn't ask git the same thing every pass", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "chief-slow-git-"));
+    const bin = path.join(tmp, "bin");
+    const log = path.join(tmp, "git.log");
+    fs.mkdirSync(bin);
+    // Every folder looks like its own repo; each question takes a while, as on a busy Mac
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh\necho "$*" >> "${log}"\nsleep 0.05\ncase "$*" in *show-toplevel*) pwd;; *symbolic-ref*HEAD) echo main;; *) exit 1;; esac\n`,
+      { mode: 0o755 }
+    );
+    const folders = Array.from({ length: 12 }, (_, i) => path.join(tmp, `project-${i}`));
+    for (const f of folders) fs.mkdirSync(f);
+    const store = new ChiefStore(":memory:");
+    const seen = (repoPath: string, i: number): ObservedThread => ({
+      nodeId: "local", runtime: "claude", host: "knife-tab", nativeId: `s${i}`, claudeConfigDir: null, knifeTabId: i,
+      repoPath, gitBranch: null, title: `Tab ${i}`, state: "working", lastSummary: null, updatedAt: Date.now(),
+    });
+    const orch = new ChiefOrchestrator({
+      config: loadConfig({ homeDir: tmp, dbPath: ":memory:", augmentedPath: `${bin}:/usr/bin:/bin` }),
+      store,
+      knife: { listTabs: async () => ({ connected: false, tabs: [] }), readTab: async () => null } as unknown as KnifeClient,
+      adapters: [{ nodeId: "local", runtime: "claude", observe: async () => folders.map(seen) }],
+    });
+    try {
+      let ticking = true;
+      let answered = 0;
+      const tick = orch.tick().finally(() => (ticking = false));
+      while (ticking) {
+        await new Promise((r) => setTimeout(r, 10));
+        if (ticking && (await orch.handleRpc("snapshot", {}))) answered++;
+      }
+      const snap = await tick;
+      expect(snap.threads.map((t) => t.gitBranch)).toEqual(folders.map(() => "main"));
+      expect(answered).toBeGreaterThan(5);
+
+      const asked = fs.readFileSync(log, "utf8").length;
+      await orch.tick();
+      expect(fs.readFileSync(log, "utf8").length).toBe(asked);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("types an answer written in Knife into the tab, also when Chief had only offered to open it", async () => {
+    const store = new ChiefStore(":memory:");
+    const typed: string[] = [];
+    const orch = new ChiefOrchestrator({
+      config: loadConfig({ homeDir: os.tmpdir(), dbPath: ":memory:" }),
+      store,
+      knife: { typeTab: async (tab: number, text: string) => (typed.push(`${tab} ${text}`), true) } as unknown as KnifeClient,
+      adapters: [],
+    });
+    const dec = store.createDecision({
+      kind: "product_call", title: "q", detail: "Blue or green?", actionJson: { type: "focus_tab", tabId: 4 }, provenance: "ai_drafted",
+    });
+    await orch.handleRpc("decision.resolve", { decisionId: dec.id, resolution: "edit", replyText: "Green" });
+    expect(typed).toEqual(["4 Green"]);
+    expect(store.getDecision(dec.id)?.status).toBe("edited");
+    store.close();
+  });
 });

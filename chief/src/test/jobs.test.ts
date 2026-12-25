@@ -476,6 +476,10 @@ describe("the socket contract", () => {
     const q = await w.until("question");
     expect((q.payload.choices as string[]).length).toBe(3);
     expect(w.events("started")).toEqual([]);
+    // Knife shows the same question from the snapshot
+    expect((await w.rpc("snapshot")).questions).toMatchObject([
+      { conversationId: "c1", messageId: q.payload.messageId, type: "question", text: q.payload.text, choices: q.payload.choices },
+    ]);
     await w.rpc("job.answer", { conversationId: "c1", messageId: q.payload.messageId, text: "the easy pad one" });
     expect((await w.until("started")).payload).toMatchObject({ projectName: "ec-pad", projectPath: paths[0].path, kind: "code", runtime: "claude" });
     await w.orch.jobs.settle();

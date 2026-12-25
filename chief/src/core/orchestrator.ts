@@ -19,6 +19,7 @@ import type {
 } from "../types.js";
 import { ChiefBrain, slugifyBranch } from "./brain.js";
 import {
+  CheckoutCache,
   allocateGoalWorktree,
   detectCheckoutCollisions,
   removeCleanWorktree,
@@ -86,6 +87,7 @@ export class ChiefOrchestrator {
   private focusedTabId: number | null = null;
   private knifeAppActive = false;
   private goalsInFlight = new Set<string>();
+  private readonly checkouts: CheckoutCache;
 
   constructor(deps: OrchestratorDeps) {
     this.config = deps.config;
@@ -99,6 +101,7 @@ export class ChiefOrchestrator {
     this.spawnPollMs = deps.spawnPollMs ?? 1000;
     this.spawnMaxPolls = deps.spawnMaxPolls ?? 30;
     this.enableBrain = deps.enableBrain ?? true;
+    this.checkouts = new CheckoutCache(this.config.augmentedPath);
     this.jobs = new JobService({
       config: this.config,
       store: this.store,
@@ -173,7 +176,7 @@ export class ChiefOrchestrator {
   }
 
   getSnapshot(): ChiefSnapshot {
-    return this.store.getSnapshot({
+    const snapshot = this.store.getSnapshot({
       knifeConnected: this.knifeConnected,
       maxConcurrentSpawned: this.config.maxConcurrentSpawned,
       focusedTabId: this.focusedTabId,
@@ -181,6 +184,7 @@ export class ChiefOrchestrator {
       defaultMode: this.config.defaultMode,
       now: this.nowFn(),
     });
+    return { ...snapshot, questions: this.jobs.openQuestions() };
   }
 
   private loadKnownRepos(): Array<{ name: string; path: string; description?: string }> {
@@ -259,6 +263,8 @@ export class ChiefOrchestrator {
         })
       );
       const observedAll = perAdapter.flat();
+      const threadId = (o: ObservedThread) => `${o.nodeId}:${o.runtime}:${o.nativeId}`;
+      await this.checkouts.load(observedAll.map((o) => o.repoPath ?? this.store.getThread(threadId(o))?.repoPath ?? null));
 
       // 3. Reconcile into durable SQLite threads & discover active projects
       const observedById = new Map<string, ObservedThread>();
@@ -269,12 +275,12 @@ export class ChiefOrchestrator {
       >();
 
       for (const obs of observedAll) {
-        const id = `${obs.nodeId}:${obs.runtime}:${obs.nativeId}`;
+        const id = threadId(obs);
         observedById.set(id, obs);
         const prev = this.store.getThread(id);
         const classified = classifyThreadState(obs, prev, now, this.config.stallThresholdMs);
 
-        const repoInfo = obs.repoPath ? resolveRepoCheckout(obs.repoPath, this.config.augmentedPath) : null;
+        const repoInfo = this.checkouts.get(obs.repoPath);
         const gitBranch = obs.gitBranch ?? repoInfo?.branch ?? null;
         const knifeTab = obs.knifeTabId !== null ? tabs.find((t) => t.id === obs.knifeTabId) : undefined;
         const projectKey = repoInfo?.projectKey ?? knifeTab?.repoGroupKey ?? null;
@@ -327,7 +333,9 @@ export class ChiefOrchestrator {
       // 3b. Per-Project Chief: update project integration rows + live Sibling File-Overlap Radar
       for (const proj of activeProjects.values()) {
         const projThreads = currentThreads.filter((t) => t.projectKey === proj.projectKey);
-        const overlaps = detectSiblingFileOverlaps(projThreads, proj.baseRef, this.config.augmentedPath);
+        const overlaps = await detectSiblingFileOverlaps(projThreads, proj.baseRef, this.config.augmentedPath, (cwd) =>
+          this.checkouts.get(cwd)
+        );
         this.store.upsertProjectIntegration({
           projectKey: proj.projectKey,
           repoPath: proj.repoPath,
@@ -384,7 +392,7 @@ export class ChiefOrchestrator {
       // 4. Git checkout collision guard: one alert per checkout, kept current, closed when the overlap ends
       const collisions = detectCheckoutCollisions(
         currentThreads.filter((t) => !observedById.get(t.id)?.isHelper),
-        (cwd) => resolveRepoCheckout(cwd, this.config.augmentedPath)
+        (cwd) => this.checkouts.get(cwd)
       );
       const collidingIds = new Set<string>();
       for (const col of collisions) {
@@ -710,13 +718,13 @@ export class ChiefOrchestrator {
       if (!plan) {
         this.store.updateGoal(goal.id, {
           status: "needs_you",
-          summary: "Could not resolve a target git repository for this goal.",
+          summary: "Chief could not tell which project this is for.",
         }, now);
         this.store.createDecision({
           goalId: goal.id,
           kind: "product_call",
-          title: `Select repository for "${goal.title}"`,
-          detail: "Chief could not match this goal to a local git checkout. Pick a repo and re-dispatch.",
+          title: `Which project is "${goal.title}" for?`,
+          detail: "Chief could not tell which project this is for.",
           provenance: "system_guard",
           now,
         });
@@ -744,7 +752,7 @@ export class ChiefOrchestrator {
       if (tabId === null) {
         this.store.updateGoal(goal.id, {
           status: "failed",
-          summary: "Knife Terminal unreachable while spawning background worker tab.",
+          summary: "Knife did not answer, so no agent was started.",
         }, now);
         return false;
       }
@@ -821,7 +829,7 @@ export class ChiefOrchestrator {
         goal.id,
         {
           status: "failed",
-          summary: `Spawn failed: ${err instanceof Error ? err.message : String(err)}`,
+          summary: `No agent was started: ${err instanceof Error ? err.message : String(err)}`,
         },
         this.nowFn()
       );
@@ -1026,7 +1034,7 @@ export class ChiefOrchestrator {
         // Exhausted 2 rounds: leave tab OPEN for live inspection + escalate verify_failed
         this.store.updateGoal(
           goal.id,
-          { status: "needs_you", summary: `Verification failed after 2 retries: ${verifyRes.reasons[0]}` },
+          { status: "needs_you", summary: "The work is done, but its checks still fail." },
           now
         );
         this.store.createDecision({
@@ -1089,7 +1097,7 @@ export class ChiefOrchestrator {
         // Exhausted 2 critic rounds: leave tab OPEN + escalate verify_failed
         this.store.updateGoal(
           goal.id,
-          { status: "needs_you", summary: `Critic flagged unresolved blockers after 2 rounds.` },
+          { status: "needs_you", summary: "The work is done, but the review still finds problems." },
           now
         );
         this.store.createDecision({
@@ -1674,7 +1682,8 @@ export class ChiefOrchestrator {
           let outcomeText = replyText ?? dec.proposedAction ?? "Approved";
           if (spec) {
             const effectiveSpec =
-              resolutionKind === "edit" && spec.type === "tab_key" && spec.tabId !== undefined
+              // An answer he wrote is typed into the tab, also when Chief itself would only have opened it
+              resolutionKind === "edit" && replyText && (spec.type === "tab_key" || spec.type === "focus_tab") && spec.tabId !== undefined
                 ? { ...spec, type: "tab_type" as const }
                 : spec;
             const res = await this.actions.executeDecisionAction(effectiveSpec, replyText);

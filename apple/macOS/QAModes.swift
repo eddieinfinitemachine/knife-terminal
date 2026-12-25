@@ -10,6 +10,9 @@ import KnifeKit
 // as an argument (`-userStyle house`): that's the process's argument domain, nothing is written.
 //
 //   Knife Terminal --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]
+//   Knife Terminal --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]
+//       S: empty, writing, busy (the default), asks, watching, slow, off, stuck, problem, combined, folder, live, history
+//   Knife Terminal --qa folders <out.png> [--width N] [--dark|--light] [--scale S]   (the sidebar's folder rows, the bottom bar's chief)
 //   Knife Terminal --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach
 //   Knife Terminal --qa usage <out.png> [--live] [--width N] [--dark|--light] [--scale S]
 //   Knife Terminal --qa recap <transcript.jsonl>
@@ -23,8 +26,8 @@ enum QAModes {
         let rest = Array(args.drop { $0 != "--qa" }.dropFirst())
         switch rest.first {
         case "board"?: exit(board(Array(rest.dropFirst())))
-        case "chief"?: exit(chief(Array(rest.dropFirst()), projectScoped: false))
-        case "chief-project"?: exit(chief(Array(rest.dropFirst()), projectScoped: true))
+        case "chief"?: exit(chief(Array(rest.dropFirst())))
+        case "folders"?: exit(folders(Array(rest.dropFirst())))
         case "rows"?: exit(rows(Array(rest.dropFirst())))
         case "team"?: exit(team(Array(rest.dropFirst())))
         case "usage"?: exit(usage(Array(rest.dropFirst())))
@@ -32,7 +35,7 @@ enum QAModes {
         case "agy-titles"?: exit(AgyTitles.qa())
         case "chief-bridge"?: exit(chiefBridge())
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa agy-titles\n       --qa chief-bridge")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa agy-titles\n       --qa chief-bridge")
             exit(2)
         }
     }
@@ -53,19 +56,71 @@ enum QAModes {
 
     // ─── chief ───
 
-    private static func chief(_ args: [String], projectScoped: Bool) -> Int32 {
+    private static func chief(_ args: [String]) -> Int32 {
         guard let out = args.first, !out.hasPrefix("--") else { print("qa chief: give an output .png path"); return 2 }
-        let width = value("--width", in: args).flatMap(Double.init) ?? 1280
-        let height = value("--height", in: args).flatMap(Double.init) ?? 1080
+        guard let state = QAChief.State(rawValue: value("--state", in: args) ?? "busy") else {
+            print("qa chief: --state is one of " + QAChief.State.allCases.map(\.rawValue).joined(separator: ", ")); return 2
+        }
+        let width = value("--width", in: args).flatMap(Double.init) ?? 1100
+        let height = value("--height", in: args).flatMap(Double.init) ?? 900
         let scale = value("--scale", in: args).flatMap(Double.init) ?? 1
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
         if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
         let theme = AppModel.shared.theme
-        print("qa chief: style \(theme.user.id), saved mode \(theme.mode.rawValue), isDark \(theme.isDark), scale \(scale), projectScoped \(projectScoped)")
+        print("qa chief: \(state.rawValue), style \(theme.user.id), isDark \(theme.isDark), scale \(scale)")
 
         let size = NSSize(width: width, height: height)
-        let host = NSHostingView(rootView: QAChief(projectScoped: projectScoped).environment(\.boardScale, scale).frame(width: size.width, height: size.height))
+        let host = NSHostingView(rootView: QAChief(state: state, project: args.contains("--project"), tabs: args.contains("--tabs"))
+            .environment(\.boardScale, scale).frame(width: size.width, height: size.height))
         return snapshot(host, size: size, to: out, label: "qa chief")
+    }
+
+    // ─── folders ───
+
+    /// The sidebar's folder rows in every state, a tab row between them for the columns, and the bottom bar's button.
+    private static func folders(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa folders: give an output .png path"); return 2 }
+        let width = value("--width", in: args).flatMap(Double.init) ?? 300
+        let scale = value("--scale", in: args).flatMap(Double.init) ?? 1
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let theme = AppModel.shared.theme, paper = Color(nsColor: theme.nsColor(theme.current.background))
+        print("qa folders: style \(theme.user.id), isDark \(theme.isDark), scale \(scale)")
+        let tab = TabModel(id: 990_100, opts: TabOptions(cwd: NSHomeDirectory(), title: "Siri todo integration", lastActivity: Date(), workStatus: .working))
+        tab.working = true
+        defer { tab.terminate() }
+        let ask = ChiefFolderNote(words: "1 needs you", needsYou: true), working = ChiefFolderNote(words: "working", needsYou: false)
+        let long = "infinite-machine-sourcing-dashboard-and-suppliers"
+        typealias Row = (name: String, folded: Bool, hovered: Bool, selected: Bool, note: ChiefFolderNote?, chief: Bool)
+        let rows: [Row] = [
+            ("nothing", false, false, false, nil, true), ("hovered", false, true, false, nil, true),
+            ("folded", true, false, false, nil, true), ("selected", false, false, true, nil, true),
+            ("needs-you", false, false, false, ask, true), ("needs-you-hovered", false, true, false, ask, true),
+            ("needs-you-folded", true, false, true, ask, true), ("working", false, false, false, working, true),
+            ("failed", false, false, false, .init(words: "failed", needsYou: false), true),
+            (long, false, false, false, nil, true), (long, true, true, false, ask, true), ("shells", false, true, false, nil, false),
+        ]
+        let content = VStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                FolderRow(name: r.name, emoji: theme.user.emoticons && theme.user.rightTitles ? "🧍" : nil, count: 3, folded: r.folded, hovered: r.hovered,
+                          open: r.chief ? {} : nil, selected: r.selected, note: r.note, indent: 0, fold: {}) {
+                    if theme.user.zachDots { ZachDotColumn { if r.folded { ZachDot(dot: .working) } } }
+                } plus: { EmptyView() }
+                if theme.user.rightTitles, r.name == "nothing" { ZachTabRow(tab: tab, active: false, activate: {}, close: {}, rename: {}) }
+            }
+            HStack(spacing: -1) {
+                ChiefFootButton(needsYou: 0, on: false, paper: paper) {}
+                ChiefFootButton(needsYou: 2, on: false, paper: paper) {}
+                ChiefFootButton(needsYou: 2, on: true, paper: paper) {}
+            }
+            .padding(10)
+        }
+        .frame(width: width)
+        .background(paper)
+        let fit = NSHostingView(rootView: content).fittingSize
+        let size = NSSize(width: fit.width * scale, height: fit.height * scale)
+        let host = NSHostingView(rootView: content.scaleEffect(scale, anchor: .topLeading).frame(width: size.width, height: size.height, alignment: .topLeading))
+        return snapshot(host, size: size, to: out, label: "qa folders")
     }
 
     // ─── board ───
@@ -468,167 +523,93 @@ private enum QAFixtures {
     }
 }
 
-/// Chief view drawn from realistic multi-runtime fixtures (Claude, Antigravity, Codex) via ChiefContentFace.
+/// The Chief screen in each state it can be in.
 private struct QAChief: View {
-    let projectScoped: Bool
-    @State private var goalPrompt = ""
-    @State private var goalRepo = ""
-    @State private var goalRuntime = "auto"
-    @State private var runtimeFilter = "all"
-    @State private var replyDrafts: [String: String] = [:]
-    @State private var editingDecisionId: String? = nil
+    enum State: String, CaseIterable { case empty, writing, busy, asks, watching, slow, off, stuck, problem, combined, folder, live, history }
+    let state: State
+    let project: Bool
+    let tabs: Bool
+    @SwiftUI.State private var drafts = ChiefDrafts()
 
-    private static let platformKey = "github.com/infinitemachine/infinitemachineplatform"
+    private static let site = "github.com/infinitemachine/infinitemachineplatform", crm = "github.com/infinitemachine/infinite-machine-crm"
 
-    private var fixtureSnapshot: ChiefSnapshot {
-        let now = Date().timeIntervalSince1970 * 1000
-        let projects: [ChiefProjectIntegration] = [
-            ChiefProjectIntegration(
-                projectKey: Self.platformKey,
-                repoPath: "/Users/eddie/Code/active/anything-factory",
-                repoName: "infinitemachineplatform",
-                baseRef: "main",
-                integrationBranch: "chief/integrate",
-                integrationWorktree: "/Users/eddie/Code/.worktrees/anything-factory-chief-integrate",
-                status: .green,
-                mergedBranches: [
-                    ChiefMergedBranch(branch: "chief/concept-hearts", goalId: "goal_p1", title: "Implement concept hearts and comments", headSha: "a1b2c3d", mergedAt: now - 180_000),
-                    ChiefMergedBranch(branch: "chief/annotate-review", goalId: "goal_p2", title: "Review annotate comments", headSha: "d4e5f6a", mergedAt: now - 90_000),
-                ],
-                pendingBranches: [],
-                overlapWarnings: [
-                    ChiefFileOverlap(
-                        file: "apps/studio/src/web/ConceptCard.tsx",
-                        threads: [
-                            ChiefOverlapThread(id: "local:agy:p1", title: "Implement concept hearts and comments", branch: "chief/concept-hearts", runtime: .agy),
-                            ChiefOverlapThread(id: "local:claude:p2", title: "Explain faceted prow design concepts", branch: "chief/faceted-prow", runtime: .claude),
-                        ]
-                    ),
-                ],
-                lastVerifyOutput: "pnpm typecheck && pnpm test: 48/48 passed",
-                activeThreadCount: 5,
-                openDecisionCount: 1,
-                updatedAt: now - 5_000
-            ),
-            ChiefProjectIntegration(
-                projectKey: "github.com/infinitemachine/infinite-machine-crm",
-                repoPath: "/Users/eddie/Code/active/infinite-machine-crm",
-                repoName: "infinite-machine-crm",
-                baseRef: "main",
-                status: .idle,
-                activeThreadCount: 1,
-                openDecisionCount: 1,
-                updatedAt: now - 30_000
-            ),
+    private var snapshot: ChiefSnapshot {
+        let now = Date().timeIntervalSince1970 * 1000, min = 60_000.0
+        func job(_ id: String, _ prompt: String, _ key: String, _ status: String, agent: String = "claude", phone: Bool = false,
+                 from: Double, to: Double = 0, says: String? = nil, pr: String? = nil) -> ChiefGoal {
+            ChiefGoal(id: id, conversationId: phone ? "c-" + id : nil, title: prompt, prompt: prompt, projectKey: key, preferredRuntime: agent,
+                      status: status, summary: says, prUrl: pr, createdAt: now - from * min, updatedAt: now - to * min)
+        }
+        func tab(_ id: Int, _ title: String, _ key: String, _ state: ChiefThreadState, _ runtime: ChiefRuntime = .claude, goal: String? = nil) -> ChiefThread {
+            ChiefThread(id: "t\(id)", runtime: runtime, host: "knife-tab", nativeId: "\(id)", knifeTabId: 7_971_541 + id, goalId: goal, projectKey: key,
+                        repoPath: goal.map { "/w/" + $0 } ?? "/Users/eddie/Code/active/" + (key as NSString).lastPathComponent, title: title, state: state)
+        }
+        var projects = [
+            ChiefProjectIntegration(projectKey: Self.site, repoPath: "/Users/eddie/Code/active/infinitemachineplatform", repoName: "infinitemachineplatform"),
+            ChiefProjectIntegration(projectKey: Self.crm, repoPath: "/Users/eddie/Code/active/infinite-machine-crm", repoName: "infinite-machine-crm"),
         ]
-        let threads: [ChiefThread] = [
-            ChiefThread(
-                id: "local:agy:p1", runtime: .agy, host: "knife-tab", nativeId: "p1",
-                knifeTabId: 31, goalId: "goal_p1", projectKey: Self.platformKey,
-                repoPath: "/Users/eddie/Code/.worktrees/anything-factory-chief-hearts",
-                gitBranch: "chief/concept-hearts", title: "Implement concept hearts and comments",
-                state: .working, autonomy: .auto, isFocused: false,
-                lastChangeAt: now - 8_000, lastSummary: "Adding optimistic heart toggle + tests",
-                spawnedByChief: true, updatedAt: now - 2_000
-            ),
-            ChiefThread(
-                id: "local:claude:p2", runtime: .claude, host: "knife-tab", nativeId: "p2",
-                knifeTabId: 32, goalId: "goal_p3", projectKey: Self.platformKey,
-                repoPath: "/Users/eddie/Code/.worktrees/anything-factory-chief-prow",
-                gitBranch: "chief/faceted-prow", title: "Explain faceted prow design concepts",
-                state: .working, autonomy: .auto, isFocused: true,
-                lastChangeAt: now - 3_000, lastSummary: "Updating walkthrough annotations",
-                spawnedByChief: false, updatedAt: now - 1_000
-            ),
-            ChiefThread(
-                id: "local:codex:p3", runtime: .codex, host: "standalone", nativeId: "p3",
-                projectKey: Self.platformKey,
-                repoPath: "/Users/eddie/Code/.worktrees/anything-factory-chief-annotate",
-                gitBranch: "chief/annotate-review", title: "Review annotate comments",
-                state: .done, autonomy: .auto, isFocused: false,
-                lastChangeAt: now - 60_000, lastSummary: "Merged into chief/integrate (green)",
-                spawnedByChief: true, updatedAt: now - 30_000
-            ),
-            ChiefThread(
-                id: "local:claude:s1", runtime: .claude, host: "knife-tab", nativeId: "s1",
-                knifeTabId: 12, goalId: "goal_1", projectKey: "github.com/infinitemachine/infinite-machine-crm",
-                repoPath: "/Users/eddie/Code/active/infinite-machine-crm",
-                gitBranch: "chief/fix-sales-filter", title: "infinite-machine-crm",
-                state: .waitingApproval, autonomy: .auto, isFocused: false,
-                lastChangeAt: now - 30_000, lastSummary: "Waiting on vercel --prod approval",
-                spawnedByChief: true, updatedAt: now - 5_000
-            ),
+        // The old Chief's false alarms: never to be seen or counted
+        let noise = (0..<376).map { ChiefDecision(id: "n\($0)", threadId: "t1", kind: .collision, title: "Checkout collision", detail: "Autopilot paused", actionJson: .init(type: "focus_tab", tabId: 1, projectKey: Self.site)) }
+        var snap = ChiefSnapshot(ts: now, mode: state == .watching ? .shadow : state == .live ? .live : .jobs, knifeConnected: true, projects: projects, decisions: noise)
+        if state == .empty || state == .writing { return snap }
+        snap.threads = [tab(1, "Collapse and expand behavior", Self.site, .idle), tab(2, "Implement concept hearts and comments", Self.site, .waitingInput),
+                        tab(3, "Sales report questions", Self.crm, .idle, .codex)]
+        snap.recentAudit = [
+            ChiefAuditEntry(id: 1, ts: now - 5 * min, mode: .jobs, goalId: "g3", action: "critic", reason: "", outcome: "applied"),
+            ChiefAuditEntry(id: 2, ts: now - 7 * min, mode: .jobs, goalId: "g3", action: "verify", reason: "", outcome: "applied"),
+            ChiefAuditEntry(id: 3, ts: now - 30 * min, mode: .jobs, goalId: "g3", action: "spawn", reason: "", outcome: "applied"),
+            ChiefAuditEntry(id: 4, ts: now - 31 * min, mode: .jobs, goalId: "g3", action: "goal_queued", reason: "", outcome: "applied"),
+            ChiefAuditEntry(id: 5, ts: now - 90 * min, mode: .shadow, threadId: "t1", action: "auto_approve", reason: "", outcome: "shadow_logged"),
         ]
-        let goals: [ChiefGoal] = [
-            ChiefGoal(
-                id: "goal_p1", title: "Implement concept hearts and comments",
-                prompt: "Implement concept hearts and comments",
-                projectKey: Self.platformKey, repoPath: "/Users/eddie/Code/active/anything-factory",
-                preferredRuntime: "agy", verifyCmd: "pnpm test", status: "running",
-                createdAt: now - 500_000, updatedAt: now - 10_000
-            ),
-            ChiefGoal(
-                id: "goal_p2", title: "Review annotate comments",
-                prompt: "Review annotate comments",
-                projectKey: Self.platformKey, repoPath: "/Users/eddie/Code/active/anything-factory",
-                preferredRuntime: "codex", verifyCmd: "pnpm test", status: "needs_you",
-                createdAt: now - 400_000, updatedAt: now - 20_000
-            ),
-            ChiefGoal(
-                id: "goal_1", title: "Fix sales page date range filter and run verify skill",
-                prompt: "Fix sales page date range filter and run verify skill",
-                projectKey: "github.com/infinitemachine/infinite-machine-crm",
-                repoPath: "/Users/eddie/Code/active/infinite-machine-crm",
-                preferredRuntime: "claude", verifyCmd: "pnpm test", status: "needs_you",
-                createdAt: now - 600_000, updatedAt: now - 10_000
-            ),
+        if state == .watching {
+            snap.goals = [job("g0", "Make the hero image load faster", Self.site, "queued", agent: "auto", from: 3)]
+            return snap
+        }
+        snap.goals = [
+            job("g1", "Fix the date filter on the sales page", Self.crm, "running", from: 12),
+            job("g2", "Write a test for the login form", Self.site, "verifying", agent: "codex", phone: true, from: 41),
+            job("g3", "Put the comments under each concept in the right order", Self.site, "done", from: 34, to: 5, says: "Replies now sit under the comment they answer, newest last.", pr: "https://github.com/x/y/pull/1"),
         ]
-        let decisions: [ChiefDecision] = [
-            ChiefDecision(
-                id: "dec_p2", threadId: "local:codex:p3", goalId: "goal_p2", kind: .readyToReview,
-                title: "anything-factory — ready to review (chief/annotate-review)",
-                detail: "4 files changed (+94 / -22) · verify passed · cross-model critic (Claude): clean · integrated into chief/integrate (2 combined, green)",
-                proposedAction: "Draft PR → main: fix: resolve annotate comment reply ordering",
-                actionJson: ChiefActionSpec(type: "create_pr", dir: "/Users/eddie/Code/.worktrees/anything-factory-chief-annotate", projectKey: Self.platformKey, branch: "chief/annotate-review", baseRef: "main"),
-                provenance: "ai_drafted", createdAt: now - 80_000
-            ),
-            ChiefDecision(
-                id: "dec_1", threadId: "local:claude:s1", goalId: "goal_1", kind: .hardStop,
-                title: "infinite-machine-crm — hard stop",
-                detail: "vercel --prod --scope eddie-cohens-projects",
-                proposedAction: "Approve production deploy or reply with preview flag",
-                actionJson: ChiefActionSpec(type: "tab_key", tabId: 12, keys: "enter", projectKey: "github.com/infinitemachine/infinite-machine-crm"),
-                provenance: "hard_stop", createdAt: now - 25_000
-            ),
-        ]
-        let audit: [ChiefAuditEntry] = [
-            ChiefAuditEntry(id: 1, ts: now - 15_000, mode: .live, threadId: "local:agy:p1", action: "overlap_notice", reason: "Coordinated sibling overlap on apps/studio/src/web/ConceptCard.tsx", outcome: "applied"),
-            ChiefAuditEntry(id: 2, ts: now - 90_000, mode: .live, goalId: "goal_p2", action: "integrate_merge", reason: "Merged chief/annotate-review into chief/integrate (2 combined) — combined verify green", outcome: "applied"),
-        ]
-        return ChiefSnapshot(
-            version: 1, ts: now, mode: .live, knifeConnected: true,
-            maxConcurrentSpawned: 4, activeSpawnedCount: 3, focusedTabId: 32,
-            knifeAppActive: true, projects: projects, goals: goals, threads: threads,
-            decisions: decisions, recentAudit: audit
-        )
+        snap.threads += [tab(11, "w1", Self.crm, .working, goal: "g1"), tab(12, "w2", Self.site, .working, .codex, goal: "g2")]
+        if [.busy, .slow, .off, .stuck, .asks].contains(state) {
+            snap.goals.append(job("g4", "Change the share button in the app", Self.site, "needs_you", phone: true, from: 20))
+            snap.questions = [ChiefQuestion(goalId: "g4", conversationId: "c-g4", messageId: "m1", text: "Should the button say Share or Send?", choices: ["Share", "Send"])]
+        }
+        if state == .asks {
+            snap.goals += [job("g5", "Add a heart to each concept", Self.site, "needs_you", from: 60, says: "Each concept card has a heart that counts, and it stays after a reload."),
+                           job("g6", "Speed up the orders page", Self.crm, "needs_you", from: 90), job("g7", "Email Joe the new prices", Self.crm, "needs_you", phone: true, from: 9),
+                           job("g8", "Fix the login bug", "", "needs_you", from: 2), job("g9", "New header for the studio", Self.site, "failed", from: 200, to: 100, says: "The agent’s window was closed before anything was made.")]
+            snap.threads += [tab(13, "Deploy the CRM", Self.crm, .waitingApproval), tab(14, "Pick the accent colour", Self.site, .waitingInput)]
+            snap.questions.append(ChiefQuestion(goalId: "g7", conversationId: "c-g7", messageId: "m2", type: "approval", text: "Send this email?", exact: "To: Joe\nSubject: New prices\n\nHere is the 2027 list."))
+            snap.decisions = noise + [
+                ChiefDecision(id: "d1", threadId: "t13", kind: .hardStop, title: "x", detail: "vercel --prod --scope infinite-machine", actionJson: .init(type: "tab_key", tabId: 1)),
+                ChiefDecision(id: "d2", goalId: "g5", kind: .readyToReview, title: "x", detail: "x", actionJson: .init(type: "create_pr", dir: "/w")),
+                ChiefDecision(id: "d3", goalId: "g6", kind: .verifyFailed, title: "x", detail: "orders.test.ts: expected 20 rows, got 0\n1 of 48 tests failed", actionJson: .init(type: "retry_verify", dir: "/w")),
+                ChiefDecision(id: "d4", threadId: "t14", kind: .productCall, title: "x", detail: "Which accent should the buttons use?", proposedAction: "The blue that the rest of the site uses.", actionJson: .init(type: "tab_type", tabId: 1)),
+                ChiefDecision(id: "d5", goalId: "g8", kind: .productCall, title: "x", detail: "x"),
+            ]
+        }
+        if state == .combined {
+            projects[0].status = .green
+            projects[0].mergedBranches = [.init(branch: "a", title: "Add a heart to each concept"), .init(branch: "b", title: "Put the comments in the right order")]
+            snap.projects = projects
+        }
+        if state == .folder { snap.threads[0].state = .working; snap.threads[1].state = .working }
+        return snap
     }
 
     var body: some View {
-        ChiefContentFace(
-            snapshot: fixtureSnapshot,
-            selectedProjectKey: projectScoped ? Self.platformKey : nil,
-            connected: true,
-            starting: false,
-            errorMessage: nil,
-            orderedDecisionIds: fixtureSnapshot.decisions.map(\.id),
-            knownRepos: ["/Users/eddie/Code/active/anything-factory", "/Users/eddie/Code/active/infinite-machine-crm"],
-            goalPrompt: $goalPrompt,
-            goalRepo: $goalRepo,
-            goalRuntime: $goalRuntime,
-            runtimeFilter: $runtimeFilter,
-            replyDrafts: $replyDrafts,
-            editingDecisionId: $editingDecisionId,
-            actions: ChiefActions()
-        )
+        let snap = snapshot
+        let writing = Binding(get: { ChiefDrafts(job: "Fix the date filter on the sales page\nMake the hero image load faster on phones, where it now takes three seconds or more to show up at all") }, set: { _ in })
+        if state == .history {
+            ChiefHistory(snapshot: snap).background(Color(nsColor: .windowBackgroundColor))
+        } else {
+            ChiefFace(
+                snapshot: snap, asks: snap.asks(), projectKey: project ? Self.site : nil,
+                link: state == .slow ? .slow : state == .off ? .off : state == .stuck ? .stuck : .running,
+                problem: state == .problem ? "That didn’t work: this project has no GitHub address yet." : nil,
+                drafts: state == .writing ? writing : $drafts, showsTabs: tabs, actions: ChiefActions()
+            )
+        }
     }
 }
