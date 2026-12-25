@@ -900,3 +900,6 @@ Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktree
 - [ ] 7. Connect `im-department` for company work
 - [ ] Knife: an unknown command-line argument should print a line and exit, and a second copy under the same bundle id should refuse to
       restore tabs or clear iCloud records while the first is running (a stray `--help` did both on 2026-12-25)
+
+- [x] Chief for iPhone sends no notifications (Eddie, 2026-12-25): no permission prompt, badge or toggle, and it tells iCloud to delete the "chief-alerts" subscription each time it starts. Macs still write ChiefAlert records; nothing reads them.
+- [ ] Install that build on his iPhone and see that no alert arrives after a request.

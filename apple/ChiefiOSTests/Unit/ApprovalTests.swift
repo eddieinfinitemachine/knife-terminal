@@ -56,7 +56,7 @@ final class ApprovalTests: XCTestCase {
         XCTAssertNotNil(rig.store.approvalProblem["a"])
     }
 
-    func testSpeakingTypingAndReplyingNeverApprove() async {
+    func testSpeakingAndTypingNeverApprove() async {
         for words in ["yes", "approve", "send it", "Send Email"] {
             let rig = Rig(hold: 0, state: waiting(asked(at: start - 10), now: start))
             rig.capture.live = words
@@ -68,7 +68,7 @@ final class ApprovalTests: XCTestCase {
             XCTAssertTrue(approvals(rig.store).isEmpty)
 
             let other = Rig(hold: 0, state: waiting(asked(at: start - 10), now: start))
-            await other.store.reply(words, threadId: "t")
+            other.store.send(words, to: .thread("t"))
             XCTAssertTrue(approvals(other.store).isEmpty)
             XCTAssertEqual(other.gate.asked, 0)
         }
@@ -82,12 +82,6 @@ final class ApprovalTests: XCTestCase {
         XCTAssertNil(rig.store.state.messages["a.answer"])
         XCTAssertNil(rig.store.draft(.thread("t")))
         XCTAssertEqual(rig.store.status(rig.store.thread("t")!), .approval)
-    }
-
-    func testNotificationHasNoApproveAction() {
-        let actions = Alerts.categories.flatMap(\.actions).map(\.identifier)
-        XCTAssertEqual(Set(actions), [Alerts.openAction, Alerts.replyAction])
-        XCTAssertEqual(Alerts.categories.map(\.identifier), ["CHIEF_ALERT"])
     }
 
     func testButtonsAreVerbs() {

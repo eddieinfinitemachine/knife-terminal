@@ -14,7 +14,7 @@ final class FoldTests: XCTestCase {
 
         init(_ scene: DemoScene, dark: Bool = false) throws {
             store = scene.makeStore()
-            host = UIHostingController(rootView: RootView().environment(store).environment(store.talk).environment(store.alerts))
+            host = UIHostingController(rootView: RootView().environment(store).environment(store.talk))
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             window = UIWindow(windowScene: try XCTUnwrap(scenes.first))
             window.overrideUserInterfaceStyle = dark ? .dark : .light

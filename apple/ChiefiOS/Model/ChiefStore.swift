@@ -36,7 +36,6 @@ final class ChiefStore {
     nonisolated static let undoWindow: TimeInterval = 5
 
     @ObservationIgnored let gate: ApprovalGate
-    @ObservationIgnored let alerts: Alerts
     @ObservationIgnored private let cloud: any ChiefCloudStore
     @ObservationIgnored private let disk: Disk
     @ObservationIgnored private let clock: () -> Date
@@ -44,15 +43,16 @@ final class ChiefStore {
     @ObservationIgnored private var flushing = false
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var prepared = false
+    @ObservationIgnored private var alertsStopped = false // once each time the app starts
     @ObservationIgnored private var due: Task<Void, Never>?
     @ObservationIgnored private var network: NWPathMonitor?
     @ObservationIgnored private var startWhenActive = false
 
     private static let log = Logger(subsystem: "com.zelig.chief", category: "store")
 
-    init(cloud: any ChiefCloudStore, disk: Disk, capture: VoiceCapture, gate: ApprovalGate, alerts: Alerts,
+    init(cloud: any ChiefCloudStore, disk: Disk, capture: VoiceCapture, gate: ApprovalGate,
          hold: TimeInterval = ChiefStore.undoWindow, clock: @escaping () -> Date = Date.init) {
-        self.cloud = cloud; self.disk = disk; self.gate = gate; self.alerts = alerts; self.hold = hold; self.clock = clock
+        self.cloud = cloud; self.disk = disk; self.gate = gate; self.hold = hold; self.clock = clock
         disk.prepare()
         var s = disk.load()
         now = clock()
@@ -69,7 +69,6 @@ final class ChiefStore {
         talk = Talk(capture: capture, disk: disk, clock: clock)
         talk.onOpen = { [weak self] r in self?.change { $0.recording = r } }
         talk.onTake = { [weak self] t in self?.take(t) }
-        alerts.subscribe = { [weak self] on in try await self?.subscribe(on) }
         talk.vocabulary = { [weak self] in Words.vocabulary(self?.state.machines.values.sorted { $0.id < $1.id } ?? []) }
         disk.removeAudio(notIn: s.audioInUse)
         disk.save(s)
@@ -84,7 +83,6 @@ final class ChiefStore {
         now = clock()
         if !disk.save(state) { Self.log.error("could not save") }
         if state.audioInUse != before { disk.removeAudio(notIn: state.audioInUse) }
-        alerts.setBadge(needsYou.count)
     }
 
     var openTarget: Target { openThread.map(Target.thread) ?? .new }
@@ -123,7 +121,6 @@ final class ChiefStore {
         openThread = id
         showsThreads = false; showsSettings = false; justArchived = nil
         talk.problem = nil
-        Task { await alerts.clear(threadId: id) }
     }
 
     func goHome() {
@@ -352,7 +349,6 @@ final class ChiefStore {
             }
             try await cloud.save(message: m)
             drop(item)
-            if m.kind == .request, !talk.isActive { Task { await alerts.askOnce() } }
         case .archive(let id):
             await refresh() // the Mac may have written it since
             if let t = state.threads[id] { try await cloud.save(thread: t) }
@@ -399,7 +395,6 @@ final class ChiefStore {
         guard c.full || !(c.threads.isEmpty && c.messages.isEmpty && c.machines.isEmpty && c.deletedThreadIds.isEmpty) else { return }
         change { $0.merge(c) }
         if let id = openThread, state.threads[id] == nil { openThread = nil }
-        if let id = openThread, !c.messages.isEmpty { Task { await alerts.clear(threadId: id) } }
     }
 
     // ─── Life of the app ───
@@ -421,11 +416,22 @@ final class ChiefStore {
         if online { Task { await flush(); await refresh() } }
     }
 
+    /// Chief takes commands and stays quiet. Builds before 2026-12-25 asked iCloud for a push per update, and iCloud
+    /// goes on sending those, to Knife on this iPhone too, until it is told to stop.
+    func stopAlerts() async {
+        guard !alertsStopped else { return }
+        do {
+            if !prepared { try await cloud.prepare(); prepared = true }
+            try await cloud.setPushAlerts(false)
+            alertsStopped = true
+        } catch {} // tried again on the next turn
+    }
+
     /// While the app is in front: send, fetch, keep the clock moving. Pushes are best effort, so this also asks.
     func runWhileActive() async {
         if startWhenActive { startWhenActive = false; startTalking() }
-        await alerts.refreshPermission()
         while !Task.isCancelled {
+            await stopAlerts()
             // its own task, so leaving the app doesn't cut a save short
             await Task { await flush(); await refresh() }.value
             now = clock()
@@ -448,29 +454,5 @@ final class ChiefStore {
     func releaseHeld() {
         guard state.outbox.contains(where: { $0.holdUntil != nil }) else { return }
         change { s in for i in s.outbox.indices { s.outbox[i].holdUntil = nil } }
-    }
-
-    func openFromAlert(_ id: String?) async {
-        if let id, state.threads[id] != nil { open(thread: id) }
-        await refresh()
-        if let id { open(thread: id) } else if let first = needsYou.first { open(thread: first.id) } // an alert that doesn't say which
-    }
-
-    func presentation(forThread id: String?) -> UNNotificationPresentationOptions {
-        let looking = id != nil && id == openThread && !showsThreads && !showsSettings
-        return looking || !alerts.isOn ? [] : [.banner, .list]
-    }
-
-    /// Words typed on a notification. They answer an open question; on an approval they are only ever words.
-    func reply(_ text: String, threadId: String) async {
-        await refresh()
-        guard state.threads[threadId] != nil else { return }
-        change { $0.say(text, to: .thread(threadId), now: clock(), hold: 0) }
-        await flush()
-    }
-
-    private func subscribe(_ on: Bool) async throws {
-        if !prepared { try await cloud.prepare(); prepared = true }
-        try await cloud.setPushAlerts(on)
     }
 }

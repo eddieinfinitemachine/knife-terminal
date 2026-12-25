@@ -68,20 +68,11 @@ private struct ProjectSearch: ViewModifier {
 
 struct SettingsView: View {
     @Environment(ChiefStore.self) private var store
-    @Environment(Alerts.self) private var alerts
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Toggle("Notifications", isOn: Binding(get: { alerts.isOn && !alerts.blocked }, set: { on in Task { await alerts.setOn(on) } }))
-                        .disabled(alerts.blocked)
-                    if alerts.blocked { Button("Allow in Settings") { SystemSettings.open() } }
-                    if let p = alerts.problem { Text(p).font(.subheadline).foregroundStyle(Color.quietInk) }
-                } footer: {
-                    Text(alerts.blocked ? "Notifications are off for Chief in this iPhone’s Settings." : "When Chief needs you, or something is finished. Silent.")
-                }
                 Section {
                     let macs = store.state.machines.values.filter { $0.role != .off }.sorted { ($0.role == .primary ? 0 : 1, $0.id) < ($1.role == .primary ? 0 : 1, $1.id) }
                     ForEach(macs) { m in
@@ -102,6 +93,5 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
         }
         .tint(.ink)
-        .task { await alerts.refreshPermission() }
     }
 }

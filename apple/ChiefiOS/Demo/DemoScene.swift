@@ -23,7 +23,7 @@ enum DemoScene: String, CaseIterable {
         let state = DemoData.state(for: self, now: Date(), images: disk.images)
         disk.save(state)
         let cloud = DemoCloud(seed: state)
-        let store = ChiefStore(cloud: cloud, disk: disk, capture: DemoCapture(), gate: DemoGate(), alerts: Alerts(center: QuietNotifications(), defaults: .init(suiteName: "ChiefDemo")!),
+        let store = ChiefStore(cloud: cloud, disk: disk, capture: DemoCapture(), gate: DemoGate(),
                                hold: self == .sending ? 3600 : ChiefStore.undoWindow)
         switch self {
         case .recording: store.startTalking()

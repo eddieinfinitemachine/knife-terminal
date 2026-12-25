@@ -72,8 +72,7 @@ struct Rig {
         disk.prepare()
         if let state { disk.save(state) }
         let now = now
-        store = ChiefStore(cloud: cloud, disk: disk, capture: capture, gate: gate,
-                           alerts: Alerts(center: QuietNotifications(), defaults: UserDefaults(suiteName: "chief-tests")!), hold: hold, clock: { now.date })
+        store = ChiefStore(cloud: cloud, disk: disk, capture: capture, gate: gate, hold: hold, clock: { now.date })
     }
 
     var recordings: [String] { (try? FileManager.default.contentsOfDirectory(atPath: disk.recordings.path)) ?? [] }

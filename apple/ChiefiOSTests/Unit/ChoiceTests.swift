@@ -37,25 +37,16 @@ final class ChoiceTests: XCTestCase {
         XCTAssertEqual(status("icons"), .stopped)
     }
 
-    func testWhichThreadAPushIsAbout() {
-        let id = UUID().uuidString
-        XCTAssertEqual(Alerts.threadId(inRecordName: "alert-\(id)"), id)
-        XCTAssertEqual(Alerts.threadId(inRecordName: "alert-\(id)-17"), id)
-        XCTAssertNil(Alerts.threadId(inRecordName: "alert-12"))
-        XCTAssertNil(Alerts.threadId(inRecordName: "tab-\(id)"))
-        XCTAssertEqual(Alerts.threadId(in: ["threadId": "x"]), "x")
-        XCTAssertNil(Alerts.threadId(in: [:]))
-    }
-
-    func testForegroundAlerts() async {
-        let now = Now().date
-        let rig = Rig(state: waiting(asked("q", kind: .question, at: now - 5), now: now))
-        await rig.store.alerts.setOn(true)
-        rig.store.open(thread: "t")
-        XCTAssertEqual(rig.store.presentation(forThread: "t"), [])
-        XCTAssertEqual(rig.store.presentation(forThread: "other"), [.banner, .list])
-        XCTAssertFalse(rig.store.presentation(forThread: "other").contains(.sound))
-        await rig.store.alerts.setOn(false)
-        XCTAssertEqual(rig.store.presentation(forThread: "other"), [])
+    func testChiefStaysQuiet() async {
+        let rig = Rig(hold: 0)
+        await rig.cloud.setFailing(true)
+        await rig.store.stopAlerts() // no signal: tried again later
+        await rig.cloud.setFailing(false)
+        await rig.store.stopAlerts()
+        await rig.store.stopAlerts()
+        rig.store.send("Add a rest timer", to: .new)
+        await rig.store.flush()
+        let alerts = await rig.cloud.saved.filter { $0.hasPrefix("alerts") }
+        XCTAssertEqual(alerts, ["alerts false"]) // iCloud is told to stop, once, and sending a request asks for nothing
     }
 }

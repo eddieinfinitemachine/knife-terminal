@@ -14,7 +14,6 @@ struct ChiefApp: App {
             RootView()
                 .environment(store)
                 .environment(store.talk)
-                .environment(store.alerts)
                 .task(id: phase) { if phase == .active { await store.runWhileActive() } }
                 .onChange(of: phase) { _, now in if now == .background { Task { await store.leave() } } }
         }
@@ -39,8 +38,7 @@ extension ChiefStore {
         #endif
         let store = ChiefStore(cloud: choice.make(),
                                disk: testing ? Disk(folder: FileManager.default.temporaryDirectory.appendingPathComponent("ChiefTestHost")) : .standard,
-                               capture: MicCapture(), gate: DeviceGate(),
-                               alerts: Alerts(center: testing ? QuietNotifications() : SystemNotifications()))
+                               capture: MicCapture(), gate: DeviceGate())
         if !testing {
             store.watchNetwork()
             Task { await store.talk.prepare() } // the speech model, so the first recording doesn't wait for it
@@ -49,41 +47,14 @@ extension ChiefStore {
     }()
 }
 
-final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        guard !ChiefStore.testing, !ChiefStore.demo else { return true }
+        // No notifications of any kind. Knife shares this iCloud container, so its pushes would show up here too.
+        application.unregisterForRemoteNotifications()
         let center = UNUserNotificationCenter.current()
-        center.delegate = self
-        center.setNotificationCategories(Alerts.categories)
-        // Silent pushes only refresh; they need no permission. What he sees is asked for after his first request.
-        if ChiefStore.choice == .real { application.registerForRemoteNotifications() }
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0)
         return true
-    }
-
-    func application(_ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any],
-                     fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {
-        Task {
-            await ChiefStore.shared.flush()
-            done(await ChiefStore.shared.refresh() ? .newData : .noData)
-        }
-    }
-
-    /// Nothing drops down over the thread it is about.
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
-        let store = ChiefStore.shared
-        done(store.presentation(forThread: Alerts.threadId(in: notification.request.content.userInfo)))
-        Task { await store.refresh() }
-    }
-
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                                withCompletionHandler done: @escaping () -> Void) {
-        let id = Alerts.threadId(in: response.notification.request.content.userInfo)
-        let action = response.actionIdentifier
-        let words = action == Alerts.replyAction ? (response as? UNTextInputNotificationResponse)?.userText : nil
-        Task {
-            if let id, let words { await ChiefStore.shared.reply(words, threadId: id) }
-            else if action != UNNotificationDismissActionIdentifier { await ChiefStore.shared.openFromAlert(id) }
-            done()
-        }
     }
 }

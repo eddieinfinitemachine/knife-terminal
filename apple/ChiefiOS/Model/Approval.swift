@@ -4,8 +4,8 @@ import LocalAuthentication
 
 // ─── Approving ───
 // The only place in the app that can write `approved = true`. It takes an `ApprovalProof`, and a proof can only be made
-// here, by a successful Face ID / passcode check for that exact request. Speaking, typing, a notification or an App
-// Intent have no way to get one.
+// here, by a successful Face ID / passcode check for that exact request. Speaking, typing or an App
+// Intent has no way to get one.
 
 /// Proof that he authenticated for one approval, word for word.
 struct ApprovalProof {

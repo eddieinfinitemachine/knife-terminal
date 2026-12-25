@@ -227,7 +227,6 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIBackgroundModes: [remote-notification]
         ITSAppUsesNonExemptEncryption: false
         NSMicrophoneUsageDescription: Chief listens while you talk, so it can write down what you want done. The recording stays on this iPhone.
         NSSpeechRecognitionUsageDescription: Your words are written down on this iPhone. The recording is never sent anywhere.

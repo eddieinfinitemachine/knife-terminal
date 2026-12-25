@@ -32,10 +32,6 @@
 	<string>Chief listens while you talk, so it can write down what you want done. The recording stays on this iPhone.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Your words are written down on this iPhone. The recording is never sent anywhere.</string>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>remote-notification</string>
-	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>
