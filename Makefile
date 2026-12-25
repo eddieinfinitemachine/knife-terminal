@@ -68,7 +68,24 @@ install-ios: ios
 	xcrun devicectl device install app --device "$(IOS_DEVICE)" "$(IOS_APP)"
 	@echo installed on $(IOS_DEVICE)
 
+# ─── Chief for iPhone ───
+# make chief-ios          build it for a device (its own bundle id, team and entitlements: no flags needed)
+# make install-chief-ios  build and install on IOS_DEVICE
+# Built outside apple/, in build/ (gitignored), so it never shares products with Knife.
+CHIEF_DERIVED := build/DerivedDataChief
+CHIEF_APP := $(CHIEF_DERIVED)/Build/Products/Debug-iphoneos/Chief.app
+
+chief-ios: gen
+	xcodebuild -project $(APPLE)/KnifeTerminal.xcodeproj -scheme ChiefiOS \
+		-configuration Debug -destination 'generic/platform=iOS' \
+		-derivedDataPath "$(CHIEF_DERIVED)" -allowProvisioningUpdates \
+		-allowProvisioningDeviceRegistration -skipPackagePluginValidation build
+
+install-chief-ios: chief-ios
+	xcrun devicectl device install app --device "$(IOS_DEVICE)" "$(CHIEF_APP)"
+	@echo installed Chief on $(IOS_DEVICE)
+
 release:
 	./release.sh "$(NOTES)"
 
-.PHONY: gen mac install-mac mac-2 install-mac-2 ios install-ios release
+.PHONY: gen mac install-mac mac-2 install-mac-2 ios install-ios chief-ios install-chief-ios release

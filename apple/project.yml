@@ -199,6 +199,83 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_ENTITLEMENTS: $(KNIFE_WIDGET_ENTITLEMENTS)
 
+  # Chief: say what you want done, one of your Macs does it (docs/superpowers/specs/2026-12-25-chief-phone-design.md).
+  # Always Zelig's: its own bundle id and container, so no per-machine flags. `make chief-ios`.
+  ChiefiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"  # on-device SpeechAnalyzer
+    sources:
+      - path: ChiefiOS
+        excludes: [Info.plist, Chief.entitlements]
+    dependencies:
+      - package: KnifeKit
+    info:
+      path: ChiefiOS/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleName: Chief
+        CFBundleDisplayName: Chief
+        KnifeCloudContainer: $(KNIFE_CLOUD_CONTAINER)
+        ChiefCloudStore: $(CHIEF_CLOUD_STORE)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes: [remote-notification]
+        ITSAppUsesNonExemptEncryption: false
+        NSMicrophoneUsageDescription: Chief listens while you talk, so it can write down what you want done. The recording stays on this iPhone.
+        NSSpeechRecognitionUsageDescription: Your words are written down on this iPhone. The recording is never sent anywhere.
+        NSFaceIDUsageDescription: Face ID makes sure it’s you before anything is sent, deployed or deleted.
+    settings:
+      base:
+        PRODUCT_NAME: Chief
+        PRODUCT_BUNDLE_IDENTIFIER: com.zelig.chief
+        DEVELOPMENT_TEAM: 5VY7X6W92A
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        KNIFE_CLOUD_CONTAINER: iCloud.com.zelig.knifeterminal
+        # auto = a device uses iCloud, a simulator uses a fake; real or fake forces it (also: -ChiefCloud real|fake)
+        CHIEF_CLOUD_STORE: auto
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: ChiefiOS/Chief.entitlements
+
+  ChiefiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: ChiefiOSTests/Unit
+    dependencies:
+      - target: ChiefiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zelig.chief.tests
+        DEVELOPMENT_TEAM: 5VY7X6W92A
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Chief.app/Chief"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+  # Every demo scene as a screenshot, and the taps that matter, on the simulator.
+  ChiefiOSScreens:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: ChiefiOSTests/Screens
+    dependencies:
+      - target: ChiefiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zelig.chief.screens
+        DEVELOPMENT_TEAM: 5VY7X6W92A
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ChiefiOS
+
 schemes:
   KnifeMac:
     build:
@@ -206,3 +283,8 @@ schemes:
   KnifeiOS:
     build:
       targets: { KnifeiOS: all }
+  ChiefiOS:
+    build:
+      targets: { ChiefiOS: all, ChiefiOSTests: [test], ChiefiOSScreens: [test] }
+    test:
+      targets: [ChiefiOSTests, ChiefiOSScreens]
