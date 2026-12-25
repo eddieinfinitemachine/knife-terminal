@@ -64,6 +64,10 @@ export function loadClaudeAccounts(knifeDir: string, homeDir = os.homedir()): Cl
   ];
 }
 
+export function parseMode(raw: unknown): OperatingMode | null {
+  return raw === "live" || raw === "jobs" || raw === "shadow" ? raw : null;
+}
+
 export function loadConfig(overrides: Partial<ChiefConfig> = {}): ChiefConfig {
   const homeDir = overrides.homeDir ?? os.homedir();
   const knifeDir = overrides.knifeDir ?? path.join(homeDir, ".knife");
@@ -77,7 +81,8 @@ export function loadConfig(overrides: Partial<ChiefConfig> = {}): ChiefConfig {
   }
 
   const defaultMode: OperatingMode =
-    fileOverrides.defaultMode === "live" || overrides.defaultMode === "live" ? "live" : "shadow";
+    [overrides.defaultMode, fileOverrides.defaultMode].map(parseMode).find((m) => m !== null && m !== "shadow") ??
+    "shadow";
 
   return {
     homeDir,

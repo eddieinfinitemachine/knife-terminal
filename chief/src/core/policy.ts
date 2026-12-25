@@ -38,7 +38,7 @@ const HARD_STOP_RULES: Array<{ category: string; pattern: RegExp }> = [
   {
     category: "external_comms",
     pattern:
-      /\b(send\.mjs|wg\.mjs|gmail|slack_send|slack\.com\/api\/chat\.post|imessage|send_page_message|resend\.emails\.send|publish_facebook|publish_instagram|gh\s+(pr|issue)\s+comment|mailto:|send\s+(an?\s+)?(email|slack|dm|text|message|tweet|post))\b/i,
+      /\b(send\.mjs|wg\.mjs\s+(send|reply)|(?<!-)gmail(?!\.mjs)|slack_send|slack\.com\/api\/chat\.post|imessage|send_page_message|resend\.emails\.send|publish_facebook|publish_instagram|gh\s+(pr|issue)\s+comment|mailto:|send\s+(an?\s+)?(email|slack|dm|text|message|tweet|post))\b/i,
   },
   {
     category: "database_schema",
@@ -48,17 +48,108 @@ const HARD_STOP_RULES: Array<{ category: string; pattern: RegExp }> = [
   {
     category: "prod_deploy",
     pattern:
-      /\b(vercel\s+(--prod|deploy\s+--prod)|make\s+install-mac|launchctl\s+(load|bootstrap|unload)|fly\s+deploy|wrangler\s+deploy|deploy\s+to\s+prod|production\s+deploy)\b/i,
+      /\b(vercel\s+([^\n;|&]*\s)?--prod|make\s+install-mac|launchctl\s+(load|bootstrap|unload)|fly\s+deploy|wrangler\s+deploy|deploy\s+to\s+prod|production\s+deploy)\b/i,
   },
   {
     category: "destructive_or_spend",
     pattern:
-      /\b(git\s+push\s+(--force|-f|--force-with-lease)|git\s+reset\s+--hard|rm\s+-rf\s+(\/|~|\$HOME)|delete\s+(account|bucket|database|project)|stripe\.|charge\s+card|purchase|billing\s+upgrade)\b/i,
+      /\b(git\s+push\s+([^\n;|&]*\s)?(--force(-with-lease)?|-f)|git\s+reset\s+--hard|rm\s+-(rf|fr)\s+(\/|~|\$HOME)[^\s]*|delete\s+(account|bucket|database|project)|stripe\.|charge\s+card|purchase|billing\s+upgrade)(?!\w)/i,
   },
 ];
 
 const MERGE_TO_MAIN_PATTERN =
   /\b(git\s+merge\b.*\b(main|master)\b|gh\s+pr\s+merge\b|merge\s+into\s+(main|master))\b/i;
+
+// ─── Connector (MCP) tools, judged by the verb in their name ───
+
+export type McpEffect =
+  | { effect: "read" }
+  | { effect: "write" }
+  | {
+      effect: "ask";
+      actionKind: "send" | "deploy" | "spend" | "merge" | "delete" | "schema" | "other";
+      title: string;
+      reason: string;
+    };
+
+const HARD_STOP_BY_KIND: Record<string, string> = {
+  send: "external_comms",
+  schema: "database_schema",
+  deploy: "prod_deploy",
+  spend: "destructive_or_spend",
+  delete: "destructive_or_spend",
+  merge: "merge_to_main",
+};
+
+const words = (s: string) => new Set(s.split(" "));
+const MCP_READ = words(
+  "get list search read find fetch retrieve query describe view check inspect discover lookup download whoami estimate aggregate learn validate suggest"
+);
+const MCP_WRITE = words(
+  "create update add insert append set edit label unlabel upload copy move rename duplicate format sort generate tag mark unmark convert restore link save apply complete batch upsert untrash configure resolve"
+);
+const MCP_DELETE = words("delete trash remove archive clear reset discard purge drop cancel");
+const MCP_SEND = words(
+  "send post reply forward comment comments invite share publish respond reaction announce tweet broadcast notify subscribe unsubscribe submit schedule prompt"
+);
+const MCP_SPEND = words(
+  "order orders payment pay charge invoice bill refund purchase buy checkout capture budget campaign campaigns ad ads adset adsets gift discount fulfillment estimate payroll reservation"
+);
+
+/** What a connector tool does, from its name (and its SQL, when it runs SQL). Unknown verbs need approval. */
+export function classifyMcpTool(toolName: string, input: Record<string, unknown> = {}): McpEffect {
+  const [, server = "", ...rest] = toolName.split("__");
+  const action = rest.join("_");
+  const tokens = action
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const app = `${server} ${tokens[0] ?? ""}`.toLowerCase();
+  const has = (set: Set<string>) => tokens.some((t) => set.has(t));
+  const ask = (
+    actionKind: Extract<McpEffect, { effect: "ask" }>["actionKind"],
+    title: string
+  ): McpEffect => ({ effect: "ask", actionKind, title, reason: action || toolName });
+
+  if (tokens.includes("sql") || (tokens.includes("execute") && tokens.includes("query"))) {
+    const sql = String(input.query ?? input.sql ?? "");
+    if (/\b(create|alter|drop|truncate|rename|grant|revoke)\b/i.test(sql)) return ask("schema", "Change the database structure?");
+    if (/\bdelete\b/i.test(sql)) return ask("delete", "Delete these database rows?");
+    if (/^\s*(select|with|explain|show)\b/i.test(sql) && !/\b(insert|update|merge|call|do)\b/i.test(sql)) return { effect: "read" };
+    return sql ? { effect: "write" } : ask("other", "Run this on the database?");
+  }
+
+  const verb = tokens.find(
+    (t) => MCP_READ.has(t) || MCP_WRITE.has(t) || MCP_DELETE.has(t) || MCP_SEND.has(t) || t === "merge" || t === "deploy"
+  );
+  if (/_api_get_request$|_read_action$/.test(action) || /^(chat_messages|load_\w+)$/.test(action)) return { effect: "read" };
+  if (verb && MCP_READ.has(verb)) return { effect: "read" };
+
+  const isDraft = tokens.includes("draft") && !has(words("order orders"));
+  if (isDraft && (/^(slack_)?send_message_draft$/.test(action) || (verb !== undefined && /^(create|update|add)$/.test(verb))))
+    return { effect: "write" };
+
+  const messaging = /slack|imessage|whatsapp|telegram|discord|linkedin|instagram/.test(app);
+  if (/_api_mutating_request$|_write_action$/.test(action)) return ask(messaging ? "send" : "other", "Change something in a connected app?");
+  if (tokens.includes("merge")) return ask("merge", "Merge this?");
+  if (tokens.includes("migration") || tokens.includes("schema") || /(create|update)_(table|field|column|database|data_source)$/.test(action.replace(/-/g, "_")))
+    return ask("schema", "Change the database structure?");
+  if (tokens.includes("deploy") || (has(words("workflow workflows")) && has(words("publish enable run")))) return ask("deploy", "Put this live?");
+  if (has(MCP_DELETE)) return ask("delete", "Delete this?");
+  if (has(MCP_SPEND)) return ask("spend", "Make this order or payment?");
+  if (messaging) return ask("send", "Send this message?");
+  if (has(words("event events")) || /calendar/.test(server.toLowerCase())) return ask("send", "Change this calendar event?");
+  if (has(MCP_SEND)) return ask("send", /mail/i.test(server) ? "Send this email?" : "Send this?");
+  if (/^request_(access|review)/.test(action)) return ask("send", "Send this request?");
+  // A new or changed record that names people tells those people
+  const people = Object.entries(input).find(
+    ([k, v]) => /^(assignee|attendees|invitees|followers|collaborators|recipients|cc|bcc|notify|shared?_?with)/i.test(k) && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0)
+  );
+  if (people) return ask("send", "Tell someone about this?");
+  if (verb && MCP_WRITE.has(verb)) return { effect: "write" };
+  return ask("other", "Use this connected app?");
+}
 
 const SAFE_LOCAL_TOOLS = new Set([
   "Read",
@@ -114,6 +205,11 @@ export function detectHardStop(
   }
   if (!goal?.allowAutoMerge && MERGE_TO_MAIN_PATTERN.test(text)) {
     return "merge_to_main";
+  }
+  // Connector tools are named mcp__server__tool; "_" is a word character, so the rules above never see inside them
+  for (const [tool] of text.matchAll(/\bmcp__[\w-]+/g)) {
+    const c = classifyMcpTool(tool);
+    if (c.effect === "ask" && HARD_STOP_BY_KIND[c.actionKind]) return HARD_STOP_BY_KIND[c.actionKind];
   }
   return null;
 }

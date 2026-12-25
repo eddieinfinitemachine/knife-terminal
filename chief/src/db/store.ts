@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { parseMode } from "../config.js";
 import { initSchema } from "./schema.js";
 import type {
   AuditEntry,
@@ -14,9 +15,12 @@ import type {
   DecisionRecord,
   DecisionStatus,
   FileOverlapWarning,
+  GoalKind,
   GoalRecord,
   GoalStatus,
   IntegrationStatus,
+  JobEvent,
+  JobEventType,
   ManagedThread,
   MergedBranchRecord,
   OperatingMode,
@@ -37,6 +41,21 @@ function parseJson<T>(raw: unknown): T | null {
   } catch {
     return null;
   }
+}
+
+function realpath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/** True when `child` is `parent` or below it, after resolving links on both. */
+export function isInside(child: string, parent: string): boolean {
+  const c = realpath(child);
+  const p = realpath(parent);
+  return c === p || c.startsWith(p + path.sep);
 }
 
 export class ChiefStore {
@@ -69,9 +88,23 @@ export class ChiefStore {
       .run(key, value);
   }
 
+  /** Writes only when the key is new. Returns false when another caller got there first. */
+  insertKv(key: string, value: string): boolean {
+    return Number(this.db.prepare("INSERT OR IGNORE INTO kv(key, value) VALUES (?, ?)").run(key, value).changes) === 1;
+  }
+
+  deleteKv(key: string): void {
+    this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
+  }
+
+  listKv(prefix: string): Array<{ key: string; value: string }> {
+    return this.db
+      .prepare("SELECT key, value FROM kv WHERE substr(key, 1, ?) = ? ORDER BY key")
+      .all(prefix.length, prefix) as Array<{ key: string; value: string }>;
+  }
+
   getMode(fallback: OperatingMode = "shadow"): OperatingMode {
-    const val = this.getKv("mode");
-    return val === "live" || val === "shadow" ? val : fallback;
+    return parseMode(this.getKv("mode")) ?? fallback;
   }
 
   setMode(mode: OperatingMode): void {
@@ -171,14 +204,21 @@ export class ChiefStore {
   /**
    * When a spawned tab's native session/conversation ID is later learned via Knife hooks,
    * migrate the provisional `knife-tab-<id>` row so goalId + spawnedByChief stay attached.
+   * Tab numbers are reused, so a session running somewhere else is never taken for the worker.
    */
-  linkGoalToObservedTab(knifeTabId: number, observedThreadId: string, now: number): void {
+  linkGoalToObservedTab(
+    knifeTabId: number,
+    observedThreadId: string,
+    now: number,
+    observedCwd: string | null = null
+  ): void {
     const provisional = this.db
       .prepare(
-        "SELECT id, goal_id, spawned_by_chief FROM threads WHERE knife_tab_id = ? AND id <> ? AND spawned_by_chief = 1 LIMIT 1"
+        "SELECT id, goal_id, repo_path, spawned_by_chief FROM threads WHERE knife_tab_id = ? AND id <> ? AND spawned_by_chief = 1 LIMIT 1"
       )
       .get(knifeTabId, observedThreadId) as Row | undefined;
     if (!provisional) return;
+    if (observedCwd && provisional.repo_path != null && !isInside(observedCwd, String(provisional.repo_path))) return;
     const goalId = provisional.goal_id != null ? String(provisional.goal_id) : null;
     this.db
       .prepare(
@@ -407,6 +447,10 @@ export class ChiefStore {
       status: row.status as GoalStatus,
       summary: row.summary != null ? String(row.summary) : null,
       prUrl: row.pr_url != null ? String(row.pr_url) : null,
+      kind: row.kind as GoalKind,
+      conversationId: row.conversation_id != null ? String(row.conversation_id) : null,
+      requestId: row.request_id != null ? String(row.request_id) : null,
+      sessionId: row.session_id != null ? String(row.session_id) : null,
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
@@ -420,6 +464,9 @@ export class ChiefStore {
     preferredRuntime?: "auto" | RuntimeKind;
     verifyCmd?: string | null;
     allowAutoMerge?: boolean;
+    kind?: GoalKind;
+    conversationId?: string | null;
+    requestId?: string | null;
     now?: number;
   }): GoalRecord {
     const id = `goal_${crypto.randomUUID().slice(0, 8)}`;
@@ -429,8 +476,9 @@ export class ChiefStore {
       .prepare(
         `INSERT INTO goals (
           id, title, prompt, project_key, repo_path, preferred_runtime, verify_cmd,
-          allow_auto_merge, verify_rounds, critic_rounds, status, summary, pr_url, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'queued', NULL, NULL, ?, ?)`
+          allow_auto_merge, verify_rounds, critic_rounds, status, summary, pr_url,
+          kind, conversation_id, request_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'queued', NULL, NULL, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -441,6 +489,9 @@ export class ChiefStore {
         input.preferredRuntime ?? "auto",
         input.verifyCmd ?? null,
         input.allowAutoMerge ? 1 : 0,
+        input.kind ?? "code",
+        input.conversationId ?? null,
+        input.requestId ?? null,
         now,
         now
       );
@@ -450,6 +501,28 @@ export class ChiefStore {
   getGoal(id: string): GoalRecord | null {
     const row = this.db.prepare("SELECT * FROM goals WHERE id = ?").get(id) as Row | undefined;
     return row ? this.mapGoal(row) : null;
+  }
+
+  getGoalByRequestId(requestId: string): GoalRecord | null {
+    const row = this.db.prepare("SELECT * FROM goals WHERE request_id = ?").get(requestId) as Row | undefined;
+    return row ? this.mapGoal(row) : null;
+  }
+
+  getGoalByConversation(conversationId: string): GoalRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM goals WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+      .get(conversationId) as Row | undefined;
+    return row ? this.mapGoal(row) : null;
+  }
+
+  /** Every phone job that is not finished, oldest first. */
+  listUnfinishedJobs(): GoalRecord[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM goals WHERE conversation_id IS NOT NULL AND status IN ('queued','planning','running','verifying','needs_you') ORDER BY created_at"
+      )
+      .all() as Row[];
+    return rows.map((r) => this.mapGoal(r));
   }
 
   listGoals(limit = 50): GoalRecord[] {
@@ -463,6 +536,10 @@ export class ChiefStore {
     id: string,
     patch: Partial<{
       status: GoalStatus;
+      title: string;
+      kind: GoalKind;
+      sessionId: string | null;
+      preferredRuntime: "auto" | RuntimeKind;
       projectKey: string | null;
       repoPath: string | null;
       verifyCmd: string | null;
@@ -479,6 +556,10 @@ export class ChiefStore {
       .prepare(
         `UPDATE goals SET
           status = ?,
+          title = ?,
+          kind = ?,
+          session_id = ?,
+          preferred_runtime = ?,
           project_key = ?,
           repo_path = ?,
           verify_cmd = ?,
@@ -491,6 +572,10 @@ export class ChiefStore {
       )
       .run(
         patch.status ?? existing.status,
+        patch.title ?? existing.title,
+        patch.kind ?? existing.kind,
+        patch.sessionId !== undefined ? patch.sessionId : existing.sessionId,
+        patch.preferredRuntime ?? existing.preferredRuntime,
         patch.projectKey !== undefined ? patch.projectKey : existing.projectKey,
         patch.repoPath !== undefined ? patch.repoPath : existing.repoPath,
         patch.verifyCmd !== undefined ? patch.verifyCmd : existing.verifyCmd,
@@ -502,6 +587,37 @@ export class ChiefStore {
         id
       );
     return this.getGoal(id);
+  }
+
+  // ─── Phone job events ───
+
+  addJobEvent(input: {
+    conversationId: string;
+    goalId: string | null;
+    type: JobEventType;
+    payload: Record<string, unknown>;
+    now?: number;
+  }): number {
+    const res = this.db
+      .prepare(
+        "INSERT INTO job_events (conversation_id, goal_id, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)"
+      )
+      .run(input.conversationId, input.goalId, input.type, JSON.stringify(input.payload), input.now ?? Date.now());
+    return Number(res.lastInsertRowid);
+  }
+
+  listJobEvents(after: number, limit = 200): JobEvent[] {
+    const rows = this.db
+      .prepare("SELECT * FROM job_events WHERE seq > ? ORDER BY seq LIMIT ?")
+      .all(after, limit) as Row[];
+    return rows.map((row) => ({
+      seq: Number(row.seq),
+      conversationId: String(row.conversation_id),
+      goalId: row.goal_id != null ? String(row.goal_id) : null,
+      type: row.type as JobEventType,
+      payload: parseJson<Record<string, unknown>>(row.payload_json) ?? {},
+      at: Number(row.created_at),
+    }));
   }
 
   // ─── Decisions ───
@@ -546,6 +662,10 @@ export class ChiefStore {
         return this.mapDecision(existing);
       }
     }
+    return this.insertDecision(input);
+  }
+
+  private insertDecision(input: Parameters<ChiefStore["createDecision"]>[0]): DecisionRecord {
     const id = `dec_${crypto.randomUUID().slice(0, 8)}`;
     const now = input.now ?? Date.now();
     this.db
@@ -575,6 +695,10 @@ export class ChiefStore {
     return row ? this.mapDecision(row) : null;
   }
 
+  listOpenDecisionsForGoal(goalId: string): DecisionRecord[] {
+    return this.listOpenDecisions().filter((d) => d.goalId === goalId);
+  }
+
   listOpenDecisions(): DecisionRecord[] {
     const rows = this.db
       .prepare("SELECT * FROM decisions WHERE status = 'open' ORDER BY created_at DESC")
@@ -592,6 +716,73 @@ export class ChiefStore {
       .prepare("UPDATE decisions SET status = ?, resolution = ?, resolved_at = ? WHERE id = ?")
       .run(status, resolution, now, id);
     return this.getDecision(id);
+  }
+
+  /**
+   * One open collision per checkout: updated in place while the same overlap lasts, whoever takes part.
+   * A checkout whose overlap the owner dismissed stays quiet until that overlap ends.
+   */
+  upsertCollision(input: {
+    checkoutPath: string;
+    threadId: string;
+    goalId: string | null;
+    title: string;
+    detail: string;
+    tabId: number | null;
+    now: number;
+  }): DecisionRecord | null {
+    const reopenWindowMs = 10 * 60_000;
+    const row = this.db
+      .prepare(
+        `SELECT * FROM decisions WHERE kind = 'collision' AND json_extract(action_json, '$.dir') = ?
+           AND json_extract(action_json, '$.type') <> 'retry_integration'
+         ORDER BY (status = 'open') DESC, created_at DESC LIMIT 1`
+      )
+      .get(input.checkoutPath) as Row | undefined;
+    const last = row ? this.mapDecision(row) : null;
+    if (last && last.status === "dismissed" && this.getKv(`collision:${input.checkoutPath}`) === last.id) return null;
+
+    const spec: DecisionActionSpec =
+      input.tabId !== null
+        ? { type: "focus_tab", tabId: input.tabId, dir: input.checkoutPath }
+        : { type: "open_app", appName: "Knife Terminal", dir: input.checkoutPath };
+    const reuse =
+      last !== null &&
+      (last.status === "open" || (last.status === "expired" && input.now - (last.resolvedAt ?? 0) < reopenWindowMs));
+    let id: string;
+    if (reuse) {
+      id = last.id;
+      this.db
+        .prepare(
+          "UPDATE decisions SET status = 'open', resolution = NULL, resolved_at = NULL, thread_id = ?, goal_id = ?, title = ?, detail = ?, action_json = ? WHERE id = ?"
+        )
+        .run(input.threadId, input.goalId, input.title, input.detail, JSON.stringify(spec), id);
+    } else {
+      id = this.insertDecision({
+        ...input,
+        kind: "collision",
+        proposedAction: "Move one thread to an isolated git worktree or pause one session",
+        actionJson: spec,
+        provenance: "system_guard",
+      }).id;
+    }
+    this.setKv(`collision:${input.checkoutPath}`, id);
+    return this.getDecision(id);
+  }
+
+  /** Closes collision alerts whose overlap is over, including the per-session ones older builds left behind. */
+  expireCollisionsExcept(activeCheckouts: Set<string>, now = Date.now()): number {
+    let closed = 0;
+    for (const d of this.listOpenDecisions()) {
+      if (d.kind !== "collision" || d.actionJson?.type === "retry_integration") continue;
+      if (d.actionJson?.dir && activeCheckouts.has(d.actionJson.dir)) continue;
+      this.resolveDecision(d.id, "expired", "The overlap ended", now);
+      closed++;
+    }
+    for (const { key } of this.listKv("collision:")) {
+      if (!activeCheckouts.has(key.slice("collision:".length))) this.deleteKv(key);
+    }
+    return closed;
   }
 
   // ─── Worktree Leases ───

@@ -4,12 +4,13 @@ import { pathToFileURL } from "node:url";
 import { AgyAdapter } from "./adapters/agyAdapter.js";
 import { ClaudeAdapter } from "./adapters/claudeAdapter.js";
 import { CodexAdapter } from "./adapters/codexAdapter.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, parseMode } from "./config.js";
 import { ChiefOrchestrator } from "./core/orchestrator.js";
 import { ChiefStore } from "./db/store.js";
 import { KnifeClient } from "./ipc/knifeClient.js";
 import { ChiefIpcServer } from "./ipc/server.js";
-import type { ChiefSnapshot, OperatingMode } from "./types.js";
+import { runJobCommand } from "./jobCli.js";
+import type { ChiefSnapshot } from "./types.js";
 
 function callDaemon(socketPath: string, method: string, params: Record<string, unknown> = {}): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -159,9 +160,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
 
     case "mode": {
-      const next = argv[1] as OperatingMode | undefined;
-      if (next !== "shadow" && next !== "live") {
-        console.error("usage: chief mode <shadow|live>");
+      const next = parseMode(argv[1]);
+      if (!next) {
+        console.error("usage: chief mode <shadow|jobs|live>");
         process.exit(2);
       }
       const res = await callDaemon(config.socketPath, "mode.set", { mode: next });
@@ -198,8 +199,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return;
     }
 
+    case "job": {
+      process.exitCode = await runJobCommand(argv.slice(1));
+      return;
+    }
+
     default:
-      console.error("usage: chief daemon | status [--once] [--json] | mode <shadow|live> | goal <text> | decisions | audit | gc");
+      console.error("usage: chief daemon | status [--once] [--json] | mode <shadow|jobs|live> | job <done|ask|approve|note> | goal <text> | decisions | audit | gc");
       process.exit(2);
   }
 }
