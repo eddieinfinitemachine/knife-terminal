@@ -891,7 +891,7 @@ Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktree
 - [x] 1. (214 tests; live run with a real Chief and agent, iCloud faked) Chief daemon: `jobs` mode, question + errand kinds, `job.*` socket calls, `chief job` CLI, repeat collision alerts stopped
 - [x] 2. Mac bridge in Knife: iCloud ↔ chief.sock, claim, lease, freshness, roles (merged; 158 KnifeKit tests; fakes only, real iCloud still to prove)
 - [x] 3. iPhone app `Chief`: record, threads, approvals, notifications (merged; 50 unit tests, 2 skipped; runs in the "Chief iPhone" simulator, `-ChiefDemo home` for sample data)
-- [x] 3b. Signed and installed on EC PRO, 2026-12-25 (Eddie signed in to Xcode)
+- [x] 3b. Signed and installed on EC PRO, 2026-12-25 (Eddie signed in to Xcode). Real iCloud save from the phone works since 12:11: `Invalid bundle ID for container` went away after un-ticking and re-ticking the container on the com.zelig.chief App ID (developer.apple.com, team Zelig), then a rebuild with a fresh profile
 - [ ] 3c. Knife's Chief screen: Eddie, 2026-12-25: "this is confusing", "i have no idea what they want me to do". Being redone on `chief-phone-mac`; show him before installing
 - [x] 4. Eddie said yes 2026-12-25, once the tests pass: chief.sqlite columns + `job_events`, iCloud `ChiefZone` types. Copy the database file first. Still to ask: replacing Knife on the MacBook, anything on the mini
 - [ ] 5. Install on the MacBook, `jobs` mode, five real requests from the phone
