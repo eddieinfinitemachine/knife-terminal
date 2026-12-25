@@ -880,3 +880,18 @@ accounts they should be their own column". Tree snapshot from before: `refs/back
 - [x] KnifeKit 93/93; installed over 1.4.60 (Eddie's OK), previous app: `Knife Terminal-backup-20261224-195034.zip`. Not relaunched, not committed
 - [ ] After Eddie relaunches, by hand: cost appears after a reply, "this tab" follows the tab, ⌥⌘U, alerts muted ↔ on
 - Cursor's CLI reports no usage: that column links to cursor.com. Codex and agy report no dollar cost.
+
+# Chief for iPhone (2026-12-25)
+
+Spec: `docs/superpowers/specs/2026-12-25-chief-phone-design.md`. Eddie: "do all of it", native iOS, notifications built in, MacBook first, HQ mini only when it sleeps.
+Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktrees/chief-phone*`; builds stay on the SSD (main disk had 16 GB free).
+
+- [x] 0. Snapshot of the uncommitted knife-2 work + Chief on `chief-phone`; bundle in `~/Library/Application Support/Knife Terminal/`
+- [x] 0b. Spec, shared model `ChiefTalk.swift` + tests
+- [ ] 1. Chief daemon: `jobs` mode, question + errand kinds, `job.*` socket calls, `chief job` CLI, repeat collision alerts stopped
+- [ ] 2. Mac bridge in Knife: iCloud ↔ chief.sock, claim, lease, freshness, roles
+- [ ] 3. iPhone app `Chief`: record, threads, approvals, notifications
+- [ ] 4. Eddie's yes: chief.sqlite columns + `job_events`, iCloud `ChiefZone` types
+- [ ] 5. Install on the MacBook, `jobs` mode, five real requests from the phone
+- [ ] 6. Mini: Knife signed for the Zelig iCloud container + Chief as `backup`; test with the MacBook asleep
+- [ ] 7. Connect `im-department` for company work
