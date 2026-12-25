@@ -132,7 +132,7 @@ enum Manifest {
         return r
     }
 
-    static func originURL(inConfig text: String) -> String? {
+    nonisolated static func originURL(inConfig text: String) -> String? {
         var inOrigin = false
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
