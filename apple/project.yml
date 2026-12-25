@@ -11,12 +11,16 @@ settings:
     DEVELOPMENT_TEAM: L6DVQR8JB9
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.4.43"
-    CURRENT_PROJECT_VERSION: "1.1.13"  # CFBundleVersion must increase each release — Sparkle compares it
+    MARKETING_VERSION: "1.4.60"
+    CURRENT_PROJECT_VERSION: "1.1.14"  # CFBundleVersion must increase each release — Sparkle compares it
     # CloudKit container the Mac and iOS apps sync through (read at runtime via
     # the KnifeCloudContainer Info.plist key). Override with your own team's
     # container when signing outside CW&T — it must match the entitlements.
     KNIFE_CLOUD_CONTAINER: iCloud.com.cwandt.knifeterminal
+    # App Group shared between KnifeiOS and KnifeWidget (read via KnifeAppGroup).
+    KNIFE_APP_GROUP: group.com.cwandt.knifeterminal
+    KNIFE_IOS_BUNDLE_ID: com.cwandt.knifeterminal.ios
+    KNIFE_WIDGET_ENTITLEMENTS: Widget/KnifeWidget.entitlements
     # Sparkle appcast the Mac app updates from (Info.plist SUFeedURL). A build
     # that isn't CW&T's overrides it, or the next CW&T release replaces it.
     KNIFE_FEED_URL: https://raw.githubusercontent.com/cheewee2000/knife-terminal/main/appcast.xml
@@ -123,6 +127,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: KnifeKit
+      - target: KnifeWidget
     info:
       path: iOS/Info.plist
       properties:
@@ -131,6 +136,10 @@ targets:
         CFBundleName: Knife
         CFBundleDisplayName: Knife
         KnifeCloudContainer: $(KNIFE_CLOUD_CONTAINER)
+        KnifeAppGroup: $(KNIFE_APP_GROUP)
+        CFBundleURLTypes:
+          - CFBundleURLName: Knife tab
+            CFBundleURLSchemes: [knife]
         UILaunchScreen: {}
         UIAppFonts:
           - JetBrainsMono-Regular.ttf
@@ -151,14 +160,44 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Knife
-        PRODUCT_BUNDLE_IDENTIFIER: com.cwandt.knifeterminal.ios
+        PRODUCT_BUNDLE_IDENTIFIER: $(KNIFE_IOS_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: $(KNIFE_IOS_ENTITLEMENTS)
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: iOS/KnifeiOS.debug.entitlements
+          KNIFE_IOS_ENTITLEMENTS: iOS/KnifeiOS.debug.entitlements
         Release:
-          CODE_SIGN_ENTITLEMENTS: iOS/KnifeiOS.entitlements
+          KNIFE_IOS_ENTITLEMENTS: iOS/KnifeiOS.entitlements
+
+  # Home / Lock Screen widget: which tabs are working or waiting, and the usage bars. Reads the
+  # snapshot the app writes to the app group (KnifeKit WidgetSnapshot); never talks to iCloud itself.
+  KnifeWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widget
+      - path: Fonts/SpaceMono-Regular.ttf
+        buildPhase: resources
+    dependencies:
+      - package: KnifeKit
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: Knife
+        KnifeAppGroup: $(KNIFE_APP_GROUP)
+        UIAppFonts:
+          - SpaceMono-Regular.ttf
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: KnifeWidget
+        PRODUCT_BUNDLE_IDENTIFIER: $(KNIFE_IOS_BUNDLE_ID).widget
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: $(KNIFE_WIDGET_ENTITLEMENTS)
 
 schemes:
   KnifeMac:

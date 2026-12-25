@@ -50,6 +50,16 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         }
     }
 
+    // tapping a push opens its session
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let n = CKNotification(fromRemoteNotificationDictionary: response.notification.request.content.userInfo) as? CKQueryNotification
+        if let id = (n?.recordID?.recordName.split(separator: "-").last).flatMap({ Int($0) }), id > 63 { // "alert-<tab id>"; 0…63 has no tab
+            Task { @MainActor in MirrorStore.shared.openRequest = "tab-\(id)" }
+        }
+        completionHandler()
+    }
+
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -117,6 +127,9 @@ struct RootView: View {
             }
         }
         .task { await store.startup() }
+        .onOpenURL { url in // the widget: knife://tab/<record name> opens the tab that is waiting
+            if url.scheme == "knife", url.host == "tab" { store.openRequest = url.lastPathComponent }
+        }
         // Pushes are best-effort (iOS throttles silent ones and drops them in Low Power Mode),
         // so while active we poll incrementally with the change token.
         .task(id: phase) {

@@ -66,7 +66,9 @@ struct ContentView: View {
     @AppStorage("sidebarCollapsed") private var collapsed = false
     @AppStorage("sideWidth") private var sideWidth: Double = 220
     @AppStorage("gitPanel") private var gitPanel = false
+    @AppStorage("usagePanel") private var usagePanel = false
     @AppStorage("chatView") private var chatView = false
+    @AppStorage("tasksView") private var tasksView = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,22 +93,27 @@ struct ContentView: View {
                 }
                 VStack(spacing: 0) {
                     // the zach style's chat header; the pane below gets the rest of the height
-                    if theme.user.chatHeader, !controller.showBoard, let tab = controller.activeTab {
+                    if theme.user.chatHeader, !controller.showBoard, !controller.showChief, !tasksView, let tab = controller.activeTab {
                         ZachChatHeader(tab: tab).id(tab.id)
                     }
                     Group {
-                        if controller.showBoard {
+                        if controller.showChief {
+                            ChiefView(controller: controller)
+                        } else if tasksView {
+                            BoardPane(controller: controller)
+                        } else if controller.showBoard {
                             BoardView(controller: controller)
-                        } else if chatView, let tab = controller.activeTab {
-                            ChatPane(controller: controller, tab: tab)
-                                .id(tab.id) // fresh state per tab: echoes, opened runs, find never carry over
+                        } else if let tab = controller.activeTab {
+                            ActiveTabPane(controller: controller, tab: tab, chatView: chatView, paper: bg)
+                                .id(tab.id)
                         } else {
                             TerminalPane(controller: controller)
-                                .padding(.leading, 6) // keep TUI list bullets off the separator line
+                                .padding(.leading, 6)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .trailing) { if !controller.showBoard { PromptRail(controller: controller) } } // floats: no reflow
+                    .overlay(alignment: .trailing) { if !controller.showBoard && !controller.showChief && !tasksView { PromptRail(controller: controller) } } // floats: no reflow
+                    if usagePanel { UsagePanel(controller: controller) }
                 }
                 if gitPanel {
                     Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
@@ -120,6 +127,63 @@ struct ContentView: View {
     }
 
     private var bg: Color { Color(nsColor: theme.nsColor(theme.current.background)) }
+}
+
+/// Observes the active tab directly so toggling `tab.agents` or `tab.showRawTerminal` immediately
+/// switches between MultiAgentPane, ChatPane, and TerminalPane without needing a tab switch.
+private struct ActiveTabPane: View {
+    @ObservedObject var controller: KnifeWindowController
+    @ObservedObject var tab: TabModel
+    let chatView: Bool
+    let paper: Color
+
+    var body: some View {
+        if tab.isMultiAgent && !tab.showRawTerminal {
+            MultiAgentPane(controller: controller, tab: tab)
+        } else if !tab.isMultiAgent && chatView {
+            ChatPane(controller: controller, tab: tab)
+        } else {
+            TerminalPane(controller: controller)
+                .padding(.leading, 6) // keep TUI list bullets off the separator line
+                .overlay(alignment: .bottomLeading) {
+                    if tab.opts.guest != nil { RemoteNote(tab: tab, paper: paper) }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if tab.isMultiAgent {
+                        Button {
+                            tab.showRawTerminal = false
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "person.2")
+                                    .font(.system(size: 10.5))
+                                Text("Team View")
+                                    .font(ui(11, bold: true))
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(paper)
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.22), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(10)
+                        .help("Return to native multi-agent view  ⌘⌥C")
+                    }
+                }
+        }
+    }
+}
+
+/// Typing into another Mac's session shows here at once; its own screen takes seconds to come back with it.
+private struct RemoteNote: View {
+    @ObservedObject var tab: TabModel
+    let paper: Color
+    var body: some View {
+        if let n = tab.remoteNote {
+            Text(n).font(mono(11)).lineLimit(2).padding(.horizontal, 10).padding(.vertical, 6)
+                .background(paper).overlay(Rectangle().stroke(Color.primary.opacity(0.35), lineWidth: 1))
+                .padding(8).allowsHitTesting(false)
+        }
+    }
 }
 
 // ─── Terminal host: shows the active tab's NSView ───
@@ -191,9 +255,12 @@ struct SidebarView: View {
     @State private var activeRepo: RepoKey?   // the active tab's, for its prompt section
     @State private var pointerInside = false
     @State private var projectsNumber = 0   // the zach style's "06 · PROJECTS": after PromptSections' (NextSectionNumber)
+    @AppStorage("tasksView") private var tasksView = false
+    @ObservedObject private var chief = ChiefClient.shared
     @FocusState private var searchFocused: Bool
 
     var body: some View {
+        let _ = Perf.sidebarBody()
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: 38) // room for traffic lights
             if theme.user.dotKey { ZachDotKey() }
@@ -232,6 +299,9 @@ struct SidebarView: View {
                                         tabGroupHeader(section, folded: shut, indent: indent)
                                     }
                                     if !shut {
+                                        if section.group != .shell {
+                                            projectChiefRow(section, indent: indent)
+                                        }
                                         ForEach(section.ids.compactMap { byId[$0] }) { tab in
                                             tabRow(tab, groupName: section.group.name, indent: indent, dormant: tier.tier == .dormant)
                                         }
@@ -251,8 +321,15 @@ struct SidebarView: View {
                             withAnimation(.easeInOut(duration: 0.2)) { controller.freezeTabGroups(false) }
                         }
                     }
-                    // claude or a plain shell per the footer switch; shift-click for a plain shell once
-                    Button(action: { controller.newTab(autoClaude && !NSEvent.modifierFlags.contains(.shift) ? .claude : nil) }) {
+                    // a click chooses claude, agy, codex or a plain shell; shift-click, or the footer switch off, is a plain shell
+                    Button(action: {
+                        guard autoClaude, !NSEvent.modifierFlags.contains(.shift) else { controller.newTab(nil); return }
+                        PointerMenu.show([("New Claude Tab", { controller.newTab(.claude) }),
+                                          ("New agy Tab", { controller.newTab(.agy) })]
+                                         + (AgyNYC.available ? [("New agy Tab in NYC", { controller.newAgyNYCTab() })] : [])
+                                         + [("New Codex Tab", { controller.newTab(.codex) }),
+                                            ("New Plain Shell", { controller.newTab(nil) })])
+                    }) {
                         HStack(spacing: 6) {
                             Text("+").font(ui(12))
                             Text("new tab").font(ui(theme.user.chromeSizes ? 12.5 : 11))
@@ -261,14 +338,27 @@ struct SidebarView: View {
                         .padding(.horizontal, 10).padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
-                    .help(autoClaude ? "new tab running claude  ⌘T · agy ⌃⌘T\nshift-click or ⌥⌘T for a plain shell · right-click to choose"
-                                     : "new tab, plain shell  ⌘T — claude is off in the footer · agy ⌃⌘T\nright-click to choose")
+                    .help(autoClaude ? "new tab: click to choose claude, agy, codex or a plain shell\nclaude ⌘T · agy ⌃⌘T · codex ⌃⇧⌘T · plain shell ⌥⌘T or shift-click"
+                                     : "new tab, plain shell  ⌘T — claude is off in the footer · agy ⌃⌘T · codex ⌃⇧⌘T\nright-click to choose")
                     // either way, whatever the switch says; ⌘T is only shown where it applies
                     .contextMenu {
                         Button("new claude tab") { controller.newTab(.claude) }
                             .keyboardShortcut(autoClaude ? KeyboardShortcut("t", modifiers: .command) : nil)
+                        if ClaudeAccounts.shared.hasMultiple {
+                            ForEach(ClaudeAccounts.shared.accounts) { acct in
+                                Button("new claude (\(acct.displayName))") {
+                                    controller.newTab(.claude, claudeAccount: acct.id)
+                                }
+                            }
+                        }
                         Button("new agy tab") { controller.newTab(.agy) }
                             .keyboardShortcut("t", modifiers: [.command, .control])
+                        if AgyNYC.available {
+                            Button("new agy tab in NYC") { controller.newAgyNYCTab() }
+                                .keyboardShortcut("t", modifiers: [.command, .control, .option])
+                        }
+                        Button("new codex tab") { controller.newTab(.codex) }
+                            .keyboardShortcut("t", modifiers: [.command, .control, .shift])
                         Button("new plain shell") { controller.newTab(nil) }
                             .keyboardShortcut("t", modifiers: [.command, .option])
                     }
@@ -301,13 +391,16 @@ struct SidebarView: View {
                                   title: "projects", top: 12)
                     }
 
-                    TextField("⌘K search projects", text: $query)
+                    TextField("⌘K search sessions, projects", text: $query)
                         .textFieldStyle(.plain)
                         .font(ui(theme.user.chromeSizes ? 12 : 11))
                         .focused($searchFocused)
                         .padding(.horizontal, 10).padding(.bottom, 4)
-                        .onSubmit {
-                            if let first = query.trimmingCharacters(in: .whitespaces).isEmpty
+                        .onSubmit { // an open session that matches wins over opening the project again
+                            if !query.trimmingCharacters(in: .whitespaces).isEmpty, let tab = matchedTabs.first {
+                                controller.activate(tab.id); controller.showBoard = false; controller.showChief = false; tasksView = false
+                                query = ""; searchFocused = false
+                            } else if let first = query.trimmingCharacters(in: .whitespaces).isEmpty
                                 ? projects.first : filtered.first {
                                 open(project: first)
                             }
@@ -345,6 +438,13 @@ struct SidebarView: View {
                         .contentShape(Rectangle())
                         .contextMenu { rootsMenu }
                     } else {
+                        if !matchedTabs.isEmpty {
+                            Text("open sessions").font(ui(9)).foregroundStyle(.tertiary)
+                                .padding(.horizontal, 10).padding(.top, 4)
+                            ForEach(matchedTabs) { tab in
+                                tabRow(tab, groupName: "", indent: 0, dormant: false)
+                            }
+                        }
                         ForEach(filtered) { p in projectRow(p) }
                     }
                     // manifest projects that only exist on another Mac — open = clone here
@@ -442,6 +542,15 @@ struct SidebarView: View {
         ProjectRow.links(p, local: local)
     }
 
+    private var matchedTabs: [TabModel] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return [] }
+        return controller.sidebarOrder.filter {
+            $0.displayTitle.lowercased().contains(q)
+                || (($0.opts.cwd ?? "") as NSString).lastPathComponent.lowercased().contains(q)
+        }
+    }
+
     private var filtered: [Project] { filter(projects) }
     private var filteredElsewhere: [Project] { filter(elsewhere) }
 
@@ -452,15 +561,21 @@ struct SidebarView: View {
     }
 
     private func tabRow(_ tab: TabModel, groupName: String, indent: CGFloat, dormant: Bool) -> some View {
-        Group {
+        let activateTab = {
+            controller.activate(tab.id)
+            if tasksView { tasksView = false }
+            if controller.showChief { controller.showChief = false }
+            if !query.isEmpty { controller.showBoard = false; query = ""; searchFocused = false }
+        }
+        return Group {
             if theme.user.rightTitles {
                 ZachTabRow(tab: tab, active: tab.id == controller.activeId, groupName: groupName, dormant: dormant,
-                           activate: { controller.activate(tab.id) },
+                           activate: activateTab,
                            close: { controller.closeTab(tab.id) },
                            rename: { startTabRename(tab) })
             } else {
                 TabRow(tab: tab, active: tab.id == controller.activeId, groupName: groupName, indent: indent,
-                       activate: { controller.activate(tab.id) },
+                       activate: activateTab,
                        close: { controller.closeTab(tab.id) },
                        rename: { startTabRename(tab) })
             }
@@ -478,8 +593,10 @@ struct SidebarView: View {
                 sameGroup: sameShownGroup, end: endDrag))
             .contextMenu {
                 Button("Rename…") { startTabRename(tab) } // this row's tab, as a double-click does
+                if theme.user.rightTitles { WorkStatusMenu(tab: tab) } // the style that shows the word
                 if tab.opts.guest == nil {
                     AgentMenu(dir: { tab.currentCwd ?? tab.opts.cwd })
+                    if let f = tab.fork { Button("Fork Session to a New Tab") { controller.addTab(f) } }
                     Button("Invite to Session…") { Collab.shared.invite(tab) }
                 } else {
                     Button(tab.opts.machine.map { "Close on \($0)" } ?? "Leave Session") { controller.closeTab(tab.id) }
@@ -561,30 +678,23 @@ struct SidebarView: View {
             Text(folded ? "▸ \(section.ids.count)" : "\(section.ids.count)").foregroundStyle(.tertiary)
             Spacer(minLength: 0)
             if folded { foldedStatus(section.urgency) }
-            // always laid out, shown on hover: the header never changes size under the pointer
-            let hovered = hoverTabGroup == section.id
-            Button { newSession(in: section, agent: NSEvent.modifierFlags.contains(.option) ? .agy : .claude) } label: {
-                Text("+").font(ui(12)).frame(height: 11)
-            }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .help("new claude session in \(section.group.name)\n⌥-click or right-click for agy")
-                .contextMenu {
-                    Button("new claude session") { newSession(in: section, agent: .claude) }
-                    Button("new agy session") { newSession(in: section, agent: .agy) }
-                }
-                .opacity(hovered ? 1 : 0)
-                .allowsHitTesting(hovered)
+            groupPlusGlyph(hovered: hoverTabGroup == section.id)
         }
         .font(ui(10))
         .padding(.leading, 10 + indent).padding(.trailing, 10)
         .padding(.top, 8)
         .padding(.bottom, 2)
         .contentShape(Rectangle())
+        .overlay(alignment: .trailing) { groupPlusTarget(section, hovered: hoverTabGroup == section.id, inset: 10) }
         .onHover { inside in
             if inside { hoverTabGroup = section.id } else if hoverTabGroup == section.id { hoverTabGroup = nil }
         }
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
-        .contextMenu { foldAllMenu } // the header row's; the "+" can carry its own
+        .contextMenu {
+            groupSessionMenu(section)
+            Divider()
+            foldAllMenu
+        }
     }
 
     /// The zach style's repo header: a hairline over it (sectionRules), the repo's emoji before its
@@ -604,17 +714,7 @@ struct SidebarView: View {
                 Text(folded ? "▸ \(section.ids.count)" : "\(section.ids.count)").foregroundStyle(theme.faint)
                 Spacer(minLength: 0)
                 if !user.rightTitles { zachFoldedDot(folded: folded, urgency: section.urgency, tabs: tabs, dormant: section.tier == .dormant) }
-                Button { newSession(in: section, agent: NSEvent.modifierFlags.contains(.option) ? .agy : .claude) } label: {
-                    Text("+").font(ui(12)).frame(height: 11)
-                }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help("new claude session in \(section.group.name)\n⌥-click or right-click for agy")
-                    .contextMenu {
-                        Button("new claude session") { newSession(in: section, agent: .claude) }
-                        Button("new agy session") { newSession(in: section, agent: .agy) }
-                    }
-                    .opacity(hovered ? 1 : 0)
-                    .allowsHitTesting(hovered)
+                groupPlusGlyph(hovered: hovered)
                 // last, in the rows' dot column
                 if user.rightTitles { zachFoldedDot(folded: folded, urgency: section.urgency, tabs: tabs, dormant: section.tier == .dormant) }
             }
@@ -624,22 +724,165 @@ struct SidebarView: View {
         .padding(.top, user.sectionRules ? (underTier ? 3 : 7) : 8)
         .padding(.bottom, 2)
         .contentShape(Rectangle())
+        // past the dot column too (16 pt + the stack's 6) where it follows the "+"
+        .overlay(alignment: .trailing) { groupPlusTarget(section, hovered: hovered, inset: user.rightTitles ? 34 : 12) }
         .onHover { inside in
             if inside { hoverTabGroup = section.id } else if hoverTabGroup == section.id { hoverTabGroup = nil }
         }
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
-        .contextMenu { foldAllMenu }
+        .contextMenu {
+            groupSessionMenu(section)
+            Divider()
+            foldAllMenu
+        }
     }
 
-    /// A group's "+": a fresh claude (⌥-click or right-click: agy) at the root of the repo (or in the folder, for
+    /// A group header's "+" as drawn: always laid out, shown on hover, so the header never changes size under
+    /// the pointer. It takes no clicks itself; `groupPlusTarget` over the header's end does.
+    private func groupPlusGlyph(hovered: Bool) -> some View {
+        Text("+").font(ui(12)).frame(height: 11)
+            .foregroundStyle(.secondary)
+            .opacity(hovered ? 1 : 0)
+    }
+
+    /// What a click on a group's "+" hits: the header's trailing end at its full height, reaching 20 pt left of
+    /// the 8 pt glyph, so a click that lands beside the "+" starts a session and doesn't fold the group.
+    /// `inset`: from the header's trailing edge to the glyph's.
+    private func groupPlusTarget(_ section: TabSection, hovered: Bool, inset: CGFloat) -> some View {
+        Button {   // a click chooses; ⌥-click is agy at once
+            if NSEvent.modifierFlags.contains(.option) { newSession(in: section, agent: .agy); return }
+            PointerMenu.show([("New Claude Session", { newSession(in: section, agent: .claude) }),
+                              ("New agy Session", { newSession(in: section, agent: .agy) })]
+                             + (nycProject(in: section).map { p in [("New agy Session in NYC", { newNYCSession(in: section, project: p) })] } ?? [])
+                             + [("New Codex Session", { newSession(in: section, agent: .codex) })])
+        } label: {
+            Color.clear.frame(width: inset + 28).frame(maxHeight: .infinity).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("new session in \(section.group.name): click to choose claude, agy or codex\n⌥-click for agy")
+        .contextMenu { groupSessionMenu(section) }
+        .allowsHitTesting(hovered)
+    }
+
+    /// Compact per-project Chief orchestrator row pinned at the top of each repo group in the sidebar.
+    private func projectChiefRow(_ section: TabSection, indent: CGFloat) -> some View {
+        let proj = chief.project(forKey: section.group.key)
+        let selected = controller.showChief && controller.chiefProjectKey == section.group.key
+        let overlapCount = proj?.overlapWarnings.count ?? 0
+        let openCount = proj?.openDecisionCount ?? 0
+        let mergedCount = proj?.mergedBranches.count ?? 0
+
+        let statusSummary: String = {
+            if overlapCount > 0 { return "chief · \(overlapCount) overlap" }
+            if openCount > 0 { return "chief · \(openCount) needs you" }
+            if let st = proj?.status {
+                switch st {
+                case .green where mergedCount > 0: return "chief · \(mergedCount) merged"
+                case .fixing: return "chief · fixing"
+                case .merging, .verifying: return "chief · verifying"
+                case .conflict: return "chief · conflict"
+                case .failed: return "chief · failed"
+                default: break
+                }
+            }
+            return "chief"
+        }()
+
+        let dotColor: Color = {
+            if overlapCount > 0 || openCount > 0 || proj?.status == .conflict || proj?.status == .failed {
+                return .orange
+            }
+            if proj?.status == .green && mergedCount > 0 { return .green }
+            if proj?.status == .fixing || proj?.status == .merging || proj?.status == .verifying {
+                return theme.accentColor
+            }
+            return Color.primary.opacity(0.28)
+        }()
+
+        let statusStyle: AnyShapeStyle = selected
+            ? AnyShapeStyle(Color.primary)
+            : (openCount > 0 || overlapCount > 0 ? AnyShapeStyle(Color.orange) : theme.muted)
+        let titleStyle: AnyShapeStyle = selected ? AnyShapeStyle(Color.primary) : theme.muted
+
+        return Button {
+            controller.openChief(projectKey: section.group.key)
+        } label: {
+            HStack(spacing: 6) {
+                if theme.user.rightTitles {
+                    Text(statusSummary)
+                        .font(ui(10.5, bold: selected || openCount > 0 || overlapCount > 0))
+                        .foregroundStyle(statusStyle)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("orchestrator")
+                        .font(ui(11, bold: selected))
+                        .foregroundStyle(titleStyle)
+                        .lineLimit(1)
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                } else {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                    Text(statusSummary)
+                        .font(ui(10.5, bold: selected || openCount > 0 || overlapCount > 0))
+                        .foregroundStyle(statusStyle)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+            }
+            .padding(.leading, 10 + indent)
+            .padding(.trailing, 12)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(selected ? Color.primary.opacity(theme.isDark ? 0.14 : 0.10) : Color.clear)
+                    .padding(.horizontal, 4)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open Project Chief for \(section.group.name): spawn concurrent ideas, track file overlaps, and integrate into chief/integrate")
+    }
+
+    @ViewBuilder
+    private func groupSessionMenu(_ section: TabSection) -> some View {
+        if section.group != .shell {
+            Button("Open Project Chief") { controller.openChief(projectKey: section.group.key) }
+            Divider()
+        }
+        Button("New Claude Session") { newSession(in: section, agent: .claude) }
+        Button("New agy Session") { newSession(in: section, agent: .agy) }
+        if let p = nycProject(in: section) {
+            Button("New agy Session in NYC") { newNYCSession(in: section, project: p) }
+        }
+        Button("New Codex Session") { newSession(in: section, agent: .codex) }
+    }
+
+    /// A group's "+" or right-click: a fresh claude, agy or codex (a click chooses, ⌥-click is agy) at the root of the repo (or in the folder, for
     /// a group that isn't one). A repo group can span clones, so it's the root of its most recently used tab's.
-    private func newSession(in section: TabSection, agent: Agent) {
+    private func newSession(in section: TabSection, agent: Agent, claudeAccount: String? = nil) {
         let recent = controller.tabs.filter { section.ids.contains($0.id) }
             .max { ($0.lastActivity ?? .distantPast) < ($1.lastActivity ?? .distantPast) }
         let dir = (recent?.currentCwd ?? recent?.opts.cwd).map { Repos.locate($0)?.root ?? $0 }
         if let dir { Projects.touch(dir) }
-        controller.addTab(TabOptions(cwd: dir, cmd: agent.command, title: section.group.key == "shell" ? nil : section.group.name,
-                                     restoreCmd: agent.restoreCommand, lastActivity: Date()))
+        let cmd = agent == .claude ? ClaudeAccounts.shared.launchCommand(account: claudeAccount) : agent.command
+        let res = agent == .claude ? ClaudeAccounts.shared.restoreCommand(account: claudeAccount) : agent.restoreCommand
+        controller.addTab(TabOptions(cwd: dir, cmd: cmd, title: section.group.key == "shell" ? nil : section.group.name,
+                                     restoreCmd: res, lastActivity: Date()))
+    }
+
+    /// The group's project as the HQ mini has it; nil (no menu item) for a group outside ~/Code/active.
+    private func nycProject(in section: TabSection) -> String? {
+        guard AgyNYC.available else { return nil }
+        return controller.tabs.lazy.filter { section.ids.contains($0.id) }.compactMap { AgyNYC.project(of: $0.opts.cwd) }.first
+    }
+
+    private func newNYCSession(in section: TabSection, project: String) {
+        let cmd = AgyNYC.launch(project: project)
+        controller.addTab(TabOptions(cwd: NSHomeDirectory() + "/Code/active/" + project, cmd: cmd,
+                                     title: "\(section.group.name) · NYC", restoreCmd: cmd, lastActivity: Date()))
     }
 
     private func projects(in section: ProjectSection) -> [Project] {
@@ -696,7 +939,7 @@ struct SidebarView: View {
                 }
                 ForEach(list) { c in
                     ChatRow(chat: c, isOpen: AppModel.shared.tab(session: c.id) != nil, indent: Self.indent(depth),
-                            resume: { ProjectChatsMenu.resume(c.id) { open(project: p, cmd: $0) } })
+                            resume: { ProjectChatsMenu.resume(c.id, filesDir: c.accountFilesDir) { open(project: p, cmd: $0) } })
                 }
             }
             .contentShape(Rectangle())
@@ -1006,10 +1249,12 @@ struct SidebarView: View {
         rebuild()
     }
 
-    /// A fresh `claude` (or `agy`) restores as `claude -c` (`agy -c`); `claude -c` and `claude --resume <id>` restore as themselves.
+    /// A fresh `claude`, `agy`, or `codex` restores with its own resume (`clauto`/`claude -c`, `agy -c`, `codex resume --last`); `claude -c` and `claude --resume <id>` restore as themselves.
     private func open(project p: Project, cmd: String = "claude") {
         Projects.touch(p.path)
-        controller.addTab(TabOptions(cwd: p.path, cmd: cmd, title: p.name, restoreCmd: Agent(rawValue: cmd)?.restoreCommand ?? cmd,
+        let actualCmd = cmd == "claude" ? ClaudeAccounts.shared.launchCommand() : cmd
+        let restore = cmd == "claude" ? ClaudeAccounts.shared.restoreCommand() : (Agent(rawValue: cmd)?.restoreCommand ?? cmd)
+        controller.addTab(TabOptions(cwd: p.path, cmd: actualCmd, title: p.name, restoreCmd: restore,
                                      lastActivity: Date()))
         query = ""
         searchFocused = false
@@ -1131,6 +1376,40 @@ struct SidebarView: View {
     }
 }
 
+/// A menu of (title, action) at the pointer, for a sidebar "+" whose click lets you choose. Built in the click's
+/// action, never in a body. NSMenu gives arrow keys, Return and Escape (closes, runs nothing). popUp tracks
+/// synchronously; the target is also held until the next menu, so an action dispatched after it returns still lands.
+/// `checked`: a pop-up's current choice, ticked and placed under the pointer as a pop-up button does.
+@MainActor
+enum PointerMenu {
+    private static var target: Target?
+
+    static func show(_ items: [(title: String, action: () -> Void)], checked: Int? = nil) {
+        let t = Target(items.map(\.action))
+        target = t
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for (i, item) in items.enumerated() {
+            let m = NSMenuItem(title: item.title, action: #selector(Target.run(_:)), keyEquivalent: "")
+            m.target = t
+            m.tag = i
+            if i == checked { m.state = .on }
+            menu.addItem(m)
+        }
+        let current = checked.flatMap { items.indices.contains($0) ? menu.item(at: $0) : nil }
+        menu.popUp(positioning: current, at: NSEvent.mouseLocation, in: nil)   // screen coordinates
+    }
+
+    @MainActor private final class Target: NSObject {
+        let actions: [() -> Void]
+        init(_ actions: [() -> Void]) { self.actions = actions }
+        @objc func run(_ sender: NSMenuItem) {
+            guard actions.indices.contains(sender.tag) else { return }
+            actions[sender.tag]()
+        }
+    }
+}
+
 private struct ProjectRow: View {
     let project: Project
     let starred: Bool
@@ -1149,6 +1428,7 @@ private struct ProjectRow: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = Perf.projectRowBody()
         HStack(spacing: 6) {
             if AppModel.shared.theme.user.emoticons {
                 Text(Emoji.forPath(project.path)).font(.system(size: 12))
@@ -1211,6 +1491,10 @@ private struct ProjectLinksMenu: View {
     let local: Bool
 
     var body: some View {
+        if local, FileManager.default.fileExists(atPath: project.path + "/.git") {
+            // its own branch and folder (claude --worktree): a second agent in the repo that can't collide with the first
+            Button("Open Claude in a Worktree") { AppModel.shared.dispatchOpen(project.path, cmd: "claude --worktree") }
+        }
         if local {
             Button("Open Folder in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) }
         }
@@ -1255,6 +1539,10 @@ private struct AgentMenuItems: View {
         Divider()
         ForEach(TeamMode.allCases, id: \.self) { m in
             Menu(m.label) {
+                Button("Claude + Codex") { AppModel.shared.openAgents([.claude, .codex], in: dir, mode: m) }
+                Button("Claude + agy") { AppModel.shared.openAgents([.claude, .agy], in: dir, mode: m) }
+                Button("Codex + agy") { AppModel.shared.openAgents([.codex, .agy], in: dir, mode: m) }
+                Divider()
                 Button("Claude + Codex + Gemini") { AppModel.shared.openAgents([.claude, .codex, .gemini], in: dir, mode: m) }
                 Button("All Four") { AppModel.shared.openAgents(Agent.allCases, in: dir, mode: m) }
                 Button("Choose Agents…") { AppModel.shared.chooseAgentsAndOpen(in: dir, mode: m) }
@@ -1278,8 +1566,11 @@ private struct ProjectChatsMenu: View {
         let chats = RecentChats.list(cwd: path)
         // a chat already open in a tab is taken to, not opened twice: two tabs on one session talk over each other
         Button("continue last chat") {
-            if let last = chats.first, let tab = AppModel.shared.tab(session: last.id) { AppModel.shared.reveal(tab) }
-            else { openChat("claude -c") }
+            if let last = chats.first {
+                Self.resume(last.id, filesDir: last.accountFilesDir, open: openChat)
+            } else {
+                openChat("claude -c")
+            }
         }
         .disabled(chats.isEmpty)
         Menu("resume chat") {
@@ -1287,18 +1578,29 @@ private struct ProjectChatsMenu: View {
             ForEach(chats) { c in
                 let label = (c.title.count > 60 ? String(c.title.prefix(59)) + "…" : c.title) + "   " + RecentChats.age(c.modified)
                 Toggle(label, isOn: Binding(get: { AppModel.shared.tab(session: c.id) != nil }, set: { _ in
-                    Self.resume(c.id, open: openChat)
+                    Self.resume(c.id, filesDir: c.accountFilesDir, open: openChat)
                 }))
             }
         }
         Button("new chat", action: newChat)
+        if ClaudeAccounts.shared.hasMultiple {
+            ForEach(ClaudeAccounts.shared.accounts) { acct in
+                Button("new chat (\(acct.displayName))") {
+                    openChat(ClaudeAccounts.shared.launchCommand(account: acct.id))
+                }
+            }
+        }
         Button("new agy chat") { openChat(Agent.agy.command) }
+        if AgyNYC.available, let p = AgyNYC.project(of: path) {
+            Button("new agy chat in NYC") { openChat(AgyNYC.launch(project: p)) }
+        }
+        Button("new codex chat") { openChat(Agent.codex.command) }
     }
 
     /// To the tab that has this chat, else a new tab resuming it (`open` gets the command).
-    static func resume(_ id: String, open: (String) -> Void) {
+    static func resume(_ id: String, filesDir: String? = nil, open: (String) -> Void) {
         if let tab = AppModel.shared.tab(session: id) { AppModel.shared.reveal(tab) }
-        else { open("claude --resume \(id)") }
+        else { open(ClaudeAccounts.resumeCommand(sessionId: id, filesDir: filesDir)) }
     }
 }
 
@@ -1531,9 +1833,14 @@ struct FooterBar: View {
     @ObservedObject var theme = AppModel.shared.theme
     @AppStorage("sidebarCollapsed") private var sidebarCollapsed = false
     @AppStorage("gitPanel") private var gitPanel = false
+    @AppStorage("usagePanel") private var usagePanel = false
     @AppStorage("chatView") private var chatView = false
+    @AppStorage("tasksView") private var tasksView = false
+    @AppStorage("chatZen") private var chatZen = false
+    @AppStorage("resumeAtReset") private var resumeAtReset = true // TabModel.resumeAtReset reads the same key
     @AppStorage("autoClaude") private var autoClaude = true   // see KnifeWindowController.autoClaude
     @State private var hooksOn = HooksInstaller.installed()
+    @AppStorage("chime") private var chime = "" // AppModel.chime reads the same key; "none" is muted
     @State private var executor = AppModel.shared.executor
     @State private var ctxScope: String? = nil
     @AppStorage("questionTimeout") private var questionTimeout: Double = 300 // TabModel.questionTimeout reads the same key
@@ -1543,49 +1850,90 @@ struct FooterBar: View {
         VStack(spacing: 0) {
             Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
             HStack(spacing: 8) {
-                HStack(spacing: -1) { // segmented: shared borders
-                    btn("terminal", on: !chatView && !controller.showBoard, help: "terminal view  ⌘⌥C") { controller.showBoard = false; chatView = false }
-                    btn("chat", on: chatView && !controller.showBoard, help: "chat view  ⌘⌥C") { controller.showBoard = false; chatView = true }
-                    btn("board", on: controller.showBoard, help: "session board  ⌘⇧B") { controller.showBoard = true }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if let tab = controller.activeTab {
+                            FooterViewSwitch(
+                                controller: controller,
+                                tab: tab,
+                                chatView: $chatView,
+                                tasksView: $tasksView,
+                                paper: Color(nsColor: theme.nsColor(theme.current.background))
+                            )
+                            .id(tab.id)
+                        } else {
+                            HStack(spacing: -1) {
+                                btn("terminal", on: !chatView && !controller.showBoard && !controller.showChief && !tasksView, help: "terminal view  ⌘⌥C") {
+                                    controller.showBoard = false; controller.showChief = false; tasksView = false; chatView = false
+                                }
+                                btn("chat", on: chatView && !controller.showBoard && !controller.showChief && !tasksView, help: "chat view  ⌘⌥C") {
+                                    controller.showBoard = false; controller.showChief = false; tasksView = false; chatView = true
+                                }
+                                btn("board", on: controller.showBoard && !controller.showChief && !tasksView, help: "session board  ⌘⇧B") {
+                                    tasksView = false; controller.showChief = false; controller.showBoard.toggle()
+                                }
+                                btn("tasks", on: tasksView && !controller.showChief, help: "task board: project tasks, checklists, decisions  ⌘⌥K") {
+                                    controller.showBoard = false; controller.showChief = false; tasksView.toggle()
+                                }
+                                btn("chief", on: controller.showChief, help: "chief orchestrator: goals, batched decisions, all runtimes  ⌘⇧M") {
+                                    controller.showBoard = false; tasksView = false
+                                    if controller.showChief && controller.chiefProjectKey != nil {
+                                        controller.chiefProjectKey = nil
+                                    } else {
+                                        controller.chiefProjectKey = nil
+                                        controller.showChief.toggle()
+                                    }
+                                }
+                            }
+                        }
+                        if chatView && !controller.showBoard && !controller.showChief && !tasksView {
+                            btn("zen", on: chatZen, help: "zen: chat shows only your prompts, questions and each turn's final reply") { chatZen.toggle() }
+                        }
+                        sep
+                        btn("sidebar", on: !sidebarCollapsed, help: "sidebar  ⌘B") { sidebarCollapsed.toggle() }
+                        btn("git", on: gitPanel, help: "git panel  ⌘⌥B") { gitPanel.toggle() }
+                        btn("usage", on: usagePanel, help: "this chat’s cost, and the limits of every AI account  ⌘⌥U") { usagePanel.toggle() }
+                        sep
+                        btn("find", help: "find in this tab  ⌘F · next ⌘G") {
+                            let item = NSMenuItem()
+                            item.tag = NSTextFinder.Action.showFindInterface.rawValue
+                            (NSApp.delegate as? AppDelegate)?.find(item)
+                        }
+                        sep
+                        btn("global ctx", on: ctxScope == "global", help: "context shared by every session") {
+                            ctxScope = ctxScope == "global" ? nil : "global"
+                        }
+                        .popover(isPresented: Binding(get: { ctxScope == "global" }, set: { if !$0 { ctxScope = nil } })) {
+                            ContextPanel(scope: "global", cwd: nil)
+                        }
+                        btn("tab ctx", on: ctxScope == "session", help: "context for this tab's session") {
+                            ctxScope = ctxScope == "session" ? nil : "session"
+                        }
+                        .popover(isPresented: Binding(get: { ctxScope == "session" }, set: { if !$0 { ctxScope = nil } })) {
+                            ContextPanel(scope: "session", cwd: controller.activeTab?.currentCwd)
+                        }
+                        sep
+                        btn("theme: " + theme.mode.rawValue, help: "cycle auto · light · dark") { theme.cycle() }
+                        btn(autoClaude ? "claude on" : "claude off", on: autoClaude,
+                            help: autoClaude ? "new tabs start Claude Code — ⌥⌘T or shift-click “new tab” for a plain shell"
+                                             : "new tabs open a plain shell — click to start Claude Code in them") { autoClaude.toggle() }
+                        ClaudeAccountFoot(paper: Color(nsColor: theme.nsColor(theme.current.background)))
+                        btn("style: " + theme.user.id, help: "style profile — house: CW&T; plain: no emoticons, no bold, no grey-on-black, 12pt; ghostty: Ghostty colors, JetBrains Mono, Helvetica Now; zach: house colors in Zach's sidebar, dots and chat header") { theme.cycleUser() }
+                        btn(!hooksOn ? "alerts off" : chime == "none" ? "alerts muted" : "alerts on", on: hooksOn && chime != "none",
+                            help: !hooksOn ? "set up Claude Code’s working and attention alerts"
+                                : chime == "none" ? "the chime is muted; tabs still light up — click to hear it again" : "a chime plays when a tab needs you — click to mute it") {
+                            if hooksOn { AppModel.muteChime(chime != "none") } else { _ = HooksInstaller.install(); hooksOn = HooksInstaller.installed() }
+                        }
+                        btn("set default", help: "make Knife the default terminal") { DefaultTerminal.register() }
+                        btn(executor ? "jobs: here" : "jobs: off", on: executor, help: "this Mac runs the phone's requests (jobs, project taps) — off when another Mac is the executor") {
+                            AppModel.shared.executor.toggle(); executor = AppModel.shared.executor
+                        }
+                        sep
+                        autoPickMenu
+                        resumeButton
+                    }
+                    .padding(1) // room for the button borders, which a scroll view would clip
                 }
-                sep
-                btn("sidebar", on: !sidebarCollapsed, help: "sidebar  ⌘B") { sidebarCollapsed.toggle() }
-                btn("git", on: gitPanel, help: "git panel  ⌘⌥B") { gitPanel.toggle() }
-                sep
-                btn("find", help: "find in this tab  ⌘F · next ⌘G") {
-                    let item = NSMenuItem()
-                    item.tag = NSTextFinder.Action.showFindInterface.rawValue
-                    (NSApp.delegate as? AppDelegate)?.find(item)
-                }
-                sep
-                btn("global ctx", on: ctxScope == "global", help: "context shared by every session") {
-                    ctxScope = ctxScope == "global" ? nil : "global"
-                }
-                .popover(isPresented: Binding(get: { ctxScope == "global" }, set: { if !$0 { ctxScope = nil } })) {
-                    ContextPanel(scope: "global", cwd: nil)
-                }
-                btn("tab ctx", on: ctxScope == "session", help: "context for this tab's session") {
-                    ctxScope = ctxScope == "session" ? nil : "session"
-                }
-                .popover(isPresented: Binding(get: { ctxScope == "session" }, set: { if !$0 { ctxScope = nil } })) {
-                    ContextPanel(scope: "session", cwd: controller.activeTab?.currentCwd)
-                }
-                sep
-                btn("theme: " + theme.mode.rawValue, help: "cycle auto · light · dark") { theme.cycle() }
-                btn(autoClaude ? "claude on" : "claude off", on: autoClaude,
-                    help: autoClaude ? "new tabs start Claude Code — ⌥⌘T or shift-click “new tab” for a plain shell"
-                                     : "new tabs open a plain shell — click to start Claude Code in them") { autoClaude.toggle() }
-                btn("style: " + theme.user.id, help: "style profile — house: CW&T; plain: no emoticons, no bold, no grey-on-black, 12pt; ghostty: Ghostty colors, JetBrains Mono, Helvetica Now; zach: house colors in Zach's sidebar, dots and chat header") { theme.cycleUser() }
-                btn(hooksOn ? "alerts on" : "alerts off", on: hooksOn, help: "Claude Code hooks for working/attention alerts") {
-                    _ = HooksInstaller.install(); hooksOn = HooksInstaller.installed()
-                }
-                btn("set default", help: "make Knife the default terminal") { DefaultTerminal.register() }
-                btn(executor ? "jobs: here" : "jobs: off", on: executor, help: "this Mac runs the phone's requests (jobs, project taps) — off when another Mac is the executor") {
-                    AppModel.shared.executor.toggle(); executor = AppModel.shared.executor
-                }
-                sep
-                autoPickMenu
-                Spacer(minLength: 8)
                 if let tab = controller.activeTab, tab.opts.guest == nil { // which agent(s) the tab runs, then its model
                     AgentPicker(tab: tab, paper: Color(nsColor: theme.nsColor(theme.current.background))).id(tab.id)
                 }
@@ -1595,7 +1943,7 @@ struct FooterBar: View {
                 Text("\(Instance.label)v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                     .font(ui(9)).foregroundStyle(theme.faint).fixedSize()
             }
-            .padding(.horizontal, 10).padding(.vertical, 5)
+            .padding(.leading, 9).padding(.trailing, 10).padding(.vertical, 4)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
             guard (n.object as? NSWindow) === controller.window else { return }
@@ -1604,6 +1952,16 @@ struct FooterBar: View {
     }
 
     private var sep: some View { Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 1, height: 14) }
+
+    /// Resume at reset (TabModel.armResume): on/off, and while this tab waits out a usage limit, when it goes on.
+    private var resumeButton: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let at = controller.activeTab?.resumeAt
+            let when = at.map { $0.formatted(Calendar.current.isDateInToday($0) ? .dateTime.hour().minute() : .dateTime.weekday().hour().minute()) }
+            btn(when.map { "resumes " + $0 } ?? (resumeAtReset ? "limit: resume" : "limit: wait"), on: resumeAtReset,
+                help: "a tab stopped on the usage limit continues by itself when the limit resets") { resumeAtReset.toggle() }
+        }
+    }
 
     /// How long an agent's multiple-choice question waits before Knife picks its first option
     /// (TabModel.autoAnswer); while one is pending in this tab the label counts down to it.
@@ -1631,6 +1989,106 @@ struct FooterBar: View {
         Button(action: action) { Text(label) }
             .buttonStyle(FootButtonStyle(on: on, paper: Color(nsColor: theme.nsColor(theme.current.background))))
             .help(help)
+    }
+}
+
+/// Observes the active tab's `agents` / `showRawTerminal` so the footer switches smoothly between
+/// `terminal | chat` (single agent) and `terminal | team` (multi-agent).
+private struct FooterViewSwitch: View {
+    @ObservedObject var controller: KnifeWindowController
+    @ObservedObject var tab: TabModel
+    @ObservedObject private var chief = ChiefClient.shared
+    @Binding var chatView: Bool
+    @Binding var tasksView: Bool
+    let paper: Color
+
+    var body: some View {
+        let isMulti = tab.isMultiAgent
+        let chiefCount = chief.openDecisionCount
+        HStack(spacing: -1) {
+            Button {
+                controller.showBoard = false; controller.showChief = false; tasksView = false
+                if isMulti { tab.showRawTerminal = true } else { chatView = false }
+            } label: { Text("terminal") }
+            .buttonStyle(FootButtonStyle(on: (isMulti ? tab.showRawTerminal : !chatView) && !controller.showBoard && !controller.showChief && !tasksView, paper: paper))
+            .help("terminal view  ⌘⌥C")
+
+            Button {
+                controller.showBoard = false; controller.showChief = false; tasksView = false
+                if isMulti { tab.showRawTerminal = false } else { chatView = true }
+            } label: { Text(isMulti ? "team" : "chat") }
+            .buttonStyle(FootButtonStyle(on: (isMulti ? !tab.showRawTerminal : chatView) && !controller.showBoard && !controller.showChief && !tasksView, paper: paper))
+            .help(isMulti ? "multi-agent team view  ⌘⌥C" : "chat view  ⌘⌥C")
+
+            Button {
+                tasksView = false; controller.showChief = false; controller.showBoard.toggle()
+            } label: { Text("board") }
+            .buttonStyle(FootButtonStyle(on: controller.showBoard && !controller.showChief && !tasksView, paper: paper))
+            .help("session board  ⌘⇧B")
+
+            Button {
+                controller.showBoard = false; controller.showChief = false; tasksView.toggle()
+            } label: { Text("tasks") }
+            .buttonStyle(FootButtonStyle(on: tasksView && !controller.showChief, paper: paper))
+            .help("task board: project tasks, checklists, decisions  ⌘⌥K")
+
+            Button {
+                controller.showBoard = false; tasksView = false
+                if controller.showChief && controller.chiefProjectKey != nil {
+                    controller.chiefProjectKey = nil
+                } else {
+                    controller.chiefProjectKey = nil
+                    controller.showChief.toggle()
+                }
+            } label: {
+                Text(chiefCount > 0 ? "chief \(chiefCount)" : "chief")
+                    .monospacedDigit()
+            }
+            .buttonStyle(FootButtonStyle(on: controller.showChief, paper: paper))
+            .help("chief orchestrator: goals, batched decisions, all runtimes  ⌘⇧M")
+        }
+    }
+}
+
+/// Footer dropdown for switching personal Claude accounts (Auto router vs Account 1 / Account 2)
+/// and inspecting live `/usage` across accounts at zero model cost. Hidden when only one account exists.
+private struct ClaudeAccountFoot: View {
+    @ObservedObject private var accounts = ClaudeAccounts.shared
+    let paper: Color
+
+    var body: some View {
+        if accounts.hasMultiple {
+            Menu {
+                Section("Live Usage (no model cost)") {
+                    ForEach(accounts.accounts) { a in
+                        let star = a.id == accounts.recommendedId ? "★ " : (a.eligible ? "● " : "✖ ")
+                        let reset = a.weekReset.isEmpty ? "" : " · resets \(a.weekReset)"
+                        Button("\(star)\(a.displayName) — \(a.usageSummary)\(reset)") {}
+                            .disabled(true)
+                    }
+                }
+                Section("Route New Claude Tabs") {
+                    Button((accounts.mode == "auto" ? "✓ " : "   ") + "Auto Router (soonest reset + 95% handoff)") {
+                        accounts.mode = "auto"
+                    }
+                    ForEach(accounts.accounts) { a in
+                        Button((accounts.mode == a.id ? "✓ " : "   ") + a.displayName) {
+                            accounts.mode = a.id
+                        }
+                    }
+                }
+                Divider()
+                Button(accounts.refreshing ? "Refreshing usage…" : "Refresh Usage Now") {
+                    accounts.refresh(force: true)
+                }
+                .disabled(accounts.refreshing)
+            } label: {
+                Text(accounts.footerLabel + " ▾")
+            }
+            .menuStyle(.button).menuIndicator(.hidden).fixedSize()
+            .buttonStyle(FootButtonStyle(on: accounts.mode == "auto", paper: paper))
+            .help("Personal Claude account router (clauto): soonest weekly reset first, auto-handoff at 95%, never spends paid extra usage")
+        }
     }
 }
 
@@ -1717,6 +2175,7 @@ struct TabRow: View {
     private var signalOrange: Color { theme.attentionColor }
 
     var body: some View {
+        let _ = Perf.tabRowBody()
         HStack(spacing: 6) {
             PulseDot(color: tab.attention ? signalOrange : (tab.working ? accent : .clear), size: 6, pulsing: isPulsing)
             if theme.user.emoticons {
@@ -1815,6 +2274,7 @@ struct ContextPanel: View {
 struct AgentPicker: View {
     @ObservedObject var tab: TabModel
     let paper: Color
+    @ObservedObject private var catalog = TeamModelCatalog.shared
 
     private var summary: String {
         tab.agents.isEmpty ? "shell" : tab.agents.map(\.rawValue).joined(separator: " + ") + (tab.agents.count > 1 ? " · " + tab.mode.rawValue : "")
@@ -1831,6 +2291,17 @@ struct AgentPicker: View {
             ForEach(TeamMode.allCases, id: \.self) { m in
                 Button(action: { AppModel.shared.setMode(m, in: tab) }) {
                     if tab.mode == m { Label("\(m.label) — \(m.blurb)", systemImage: "checkmark") } else { Text("\(m.label) — \(m.blurb)") }
+                }
+            }
+            if tab.isMultiAgent {
+                Divider()
+                Section("Model & Effort") {
+                    ForEach(tab.agents, id: \.self) { a in
+                        let lbl = catalog.displayLabel(for: a.rawValue, dir: tab.debateDir)
+                        Menu(lbl.map { "\(a.rawValue) · \($0)" } ?? a.rawValue) {
+                            AgentModelMenuContent(agent: a, dir: tab.debateDir, sessionModel: nil)
+                        }
+                    }
                 }
             }
             Divider()

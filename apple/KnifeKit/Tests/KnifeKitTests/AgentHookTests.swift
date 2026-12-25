@@ -44,6 +44,17 @@ final class AgentHookTests: XCTestCase {
         XCTAssertNil(canceled["error"])
     }
 
+    func testAgyStopCarriesFullyIdle() {
+        let swarm = AgentHook.normalized(payload(##""continuationActive":false,"fullyIdle":false,"hookEventName":"Stop","terminationReason":"NO_TOOL_CALL""##))!
+        XCTAssertEqual(swarm["hook_event_name"] as? String, "Stop")
+        XCTAssertEqual(swarm["fully_idle"] as? Bool, false)   // sub-agents still run: the finish waits
+        let done = AgentHook.normalized(payload(##""fullyIdle":true,"hookEventName":"Stop","terminationReason":"NO_TOOL_CALL""##))!
+        XCTAssertEqual(done["fully_idle"] as? Bool, true)
+        let omitted = AgentHook.normalized(payload(##""hookEventName":"Stop","terminationReason":"USER_CANCELED""##))!
+        XCTAssertNil(omitted["fully_idle"])
+        XCTAssertNil(AgentHook.normalized(["hook_event_name": "Stop"])!["fully_idle"])   // Claude's Stop: untouched
+    }
+
     func testClaudePayloadPassesThrough() {
         let j: [String: Any] = ["hook_event_name": "Stop", "session_id": "abc", "transcript_path": "/t.jsonl", "last_assistant_message": "done"]
         let h = AgentHook.normalized(j)!

@@ -8,6 +8,22 @@ extension TrustKeeper {
     static let shared = TrustKeeper(claudeJSON: Instance.claudeJSON,
                                     configPath: NSHomeDirectory() + "/.knife/config.json",
                                     knownCheckouts: { Projects.list().map(\.path) })
+
+    /// All configured Claude accounts' TrustKeepers so folder trust is settled for both Account 1 and Account 2.
+    static let allAccounts: [TrustKeeper] = {
+        let dirs = ClaudeAccounts.allDirs()
+        var out: [TrustKeeper] = [shared]
+        for d in dirs where d.claudeJSON != Instance.claudeJSON {
+            out.append(TrustKeeper(claudeJSON: d.claudeJSON,
+                                   configPath: NSHomeDirectory() + "/.knife/config.json",
+                                   knownCheckouts: { Projects.list().map(\.path) }))
+        }
+        return out
+    }()
+
+    static func settleAll(_ path: String) {
+        for k in allAccounts { k.settle(path) }
+    }
 }
 
 @MainActor
@@ -25,7 +41,7 @@ enum ShellFollower {
             guard let pid = tab?.shellPid, pid > 0 else { return }
             // off the main thread: cwdOf falls back to lsof when the kernel won't say
             DispatchQueue.global(qos: .utility).async {
-                if let cwd = TabModel.cwdOf(pid: pid) { TrustKeeper.shared.settle(cwd) }
+                if let cwd = TabModel.cwdOf(pid: pid) { TrustKeeper.settleAll(cwd) }
             }
         }
     }

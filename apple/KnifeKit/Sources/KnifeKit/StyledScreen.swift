@@ -17,8 +17,18 @@ public struct TermRun: Codable, Sendable, Equatable {
 
 public struct StyledScreen: Codable, Sendable {
     public var lines: [[TermRun]]
+    /// Where the host's cursor sits (`[col, row]`), nil when hidden or scrolled back.
+    public var cursor: [Int]?
+    /// Tab's true last-activity timestamp from Mac (`TabModel.lastActivity`), riding inside the
+    /// existing `styled` JSON blob so Production CloudKit needs no schema deploy while `Tab.updatedAt`
+    /// remains the server sync clock for `queryLive(since:)`.
+    public var lastActivity: Date?
+    /// Explicit dormant flag matching Mac's `TabTier` rule (24h window + urgency/ready).
+    public var dormant: Bool?
 
-    public init(lines: [[TermRun]]) { self.lines = lines }
+    public init(lines: [[TermRun]], cursor: [Int]? = nil, lastActivity: Date? = nil, dormant: Bool? = nil) {
+        self.lines = lines; self.cursor = cursor; self.lastActivity = lastActivity; self.dormant = dormant
+    }
 
     public static let styleBold = 1
     public static let styleDim = 2
@@ -64,6 +74,8 @@ public extension StyledScreen {
     /// The screen as terminal bytes, for redrawing it in a real terminal view (a guest's tab in
     /// collaborative mode): home, each line cleared and rewritten with its SGR attributes, the
     /// rest of the screen cleared. Autowrap is off so lines wider than the viewer clip, not wrap.
+    /// The cursor goes where the host has it, counted up from the last line: a viewer with fewer
+    /// rows has scrolled by then. No cursor known → none shown, rather than one after the last line.
     func ansi() -> String {
         var out = "\u{1b}[?7l\u{1b}[H"
         for (i, line) in lines.enumerated() {
@@ -84,7 +96,12 @@ public extension StyledScreen {
             }
             out += "\u{1b}[0m"
         }
-        return out + "\u{1b}[0m\u{1b}[J"
+        out += "\u{1b}[0m\u{1b}[J"
+        guard let c = cursor, c.count == 2 else { return out + "\u{1b}[?25l" }
+        let last = max(lines.count - 1, 0)
+        if c[1] > last { out += String(repeating: "\r\n", count: min(c[1] - last, 500)) }
+        else if c[1] < last { out += "\u{1b}[\(last - c[1])A" }
+        return out + "\u{1b}[\(c[0] + 1)G\u{1b}[?25h"
     }
 
     private static func sgrColor(_ code: Int, base: Int) -> String {

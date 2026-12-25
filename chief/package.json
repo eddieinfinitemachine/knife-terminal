@@ -1,0 +1,21 @@
+{
+  "name": "chief",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "chief": "./bin/chief.mjs"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "daemon": "node --experimental-strip-types src/cli.ts daemon",
+    "status": "node --experimental-strip-types src/cli.ts status --once"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

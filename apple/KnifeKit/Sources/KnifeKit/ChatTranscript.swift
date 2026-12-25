@@ -21,6 +21,8 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public var ask: [AskQuestion]?
     /// The picks once answered, question → label(s); empty = dismissed; nil = still waiting.
     public var answers: [String: String]?
+    /// Agent messages: seconds since the turn's prompt. The turn's last one is how long it worked.
+    public var secs: Int?
 
     public init(id: String, kind: Kind, text: String, detail: String? = nil, model: String? = nil,
                 ask: [AskQuestion]? = nil) {
@@ -69,6 +71,44 @@ public enum ChatTranscript {
         return try? JSONDecoder().decode([ChatMessage].self, from: data)
     }
 
+    /// First in a published chat when the transcript goes back further than what was sent: the
+    /// phone draws it as "earlier messages" (asking the Mac for more); a build that does not know
+    /// it shows a dim line.
+    public static let earlierId = "knife-earlier"
+    public static let earlier = ChatMessage(id: earlierId, kind: .tool, text: "earlier messages are on the Mac")
+
+    /// What the phone shows when the Mac's published stretch (`tail`) is shorter than what it has
+    /// already been given (`known`): the older messages stay, the tail replaces the rest.
+    public static func merged(known: [ChatMessage], tail: [ChatMessage]) -> [ChatMessage] {
+        let body = tail.first?.id == earlierId ? Array(tail.dropFirst()) : tail
+        guard let first = body.first, let i = known.firstIndex(where: { $0.id == first.id }),
+              i > (known.first?.id == earlierId ? 1 : 0) else { return tail }
+        return Array(known[..<i]) + body
+    }
+
+    /// Zen: only what was said to you. Each turn keeps its questions (with the reply that led
+    /// up to them) and its final reply; tool calls and the replies along the way go. A turn
+    /// still running shows no reply yet. A prompt typed mid-turn that Claude took in ends a
+    /// turn like any other, so the reply before it stays; one still queued does not.
+    public static func zen(_ msgs: [ChatMessage], working: Bool) -> [ChatMessage] {
+        var out: [ChatMessage] = []
+        var last: ChatMessage? // the turn's latest reply: kept once the turn is over
+        for m in msgs {
+            switch m.kind {
+            case .tool: continue
+            case .assistant where m.ask == nil: last = m
+            case .assistant:
+                if let l = last { out.append(l); last = nil }
+                out.append(m)
+            case .user:
+                if m.detail == nil, let l = last { out.append(l); last = nil }
+                out.append(m)
+            }
+        }
+        if !working, let l = last { out.append(l) }
+        return out
+    }
+
     /// Parse Claude Code transcript lines (one JSON object per line) into chat
     /// messages. Unknown shapes are skipped, never fatal.
     ///
@@ -85,22 +125,37 @@ public enum ChatTranscript {
     /// conversation lives in response_item records; event_msg records repeat
     /// them (agent_message/user_message) and are skipped.
     public static func parseCodex(jsonlLines: [String]) -> [ChatMessage] {
-        var p = Parser(codex: true); p.feed(jsonlLines); return p.messages
+        var p = Parser(format: .codex); p.feed(jsonlLines); return p.messages
+    }
+
+    /// Antigravity CLI (`agy`) transcript (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`).
+    public static func parseAgy(jsonlLines: [String]) -> [ChatMessage] {
+        var p = Parser(format: .agy); p.feed(jsonlLines); return p.messages
     }
 
     /// Incremental: feed lines as the transcript grows (the Mac keeps one per
     /// session and hands it only the new bytes), read `messages` any time.
     public struct Parser: Sendable {
-        public let codex: Bool
+        public enum Format: Sendable, Equatable { case claude, codex, agy }
+        public let format: Format
+        public var codex: Bool { format == .codex }
         private var out: [ChatMessage] = []
         private var queue: [(id: String, text: String)] = [] // FIFO, task notifications included so dequeue stays aligned
         private var turnModel: String? // Codex: from the latest turn_context
+        private var turnAt: Date? // when the turn now running was asked
         private var askAt: [String: Int] = [:] // question's tool_use id (Codex: its title) → its message, for the answer
 
-        public init(codex: Bool) { self.codex = codex }
+        public init(codex: Bool) { self.format = codex ? .codex : .claude }
+        public init(format: Format) { self.format = format }
 
         public mutating func feed(_ lines: [String]) {
-            for line in lines { if codex { feedCodex(line) } else { feedClaude(line) } }
+            for line in lines {
+                switch format {
+                case .claude: feedClaude(line)
+                case .codex: feedCodex(line)
+                case .agy: feedAgy(line)
+                }
+            }
         }
 
         /// Everything so far, prompts still waiting in Claude's queue last.
@@ -115,7 +170,11 @@ public enum ChatTranscript {
         else { return }
         if obj["isMeta"] as? Bool == true { return }
         if obj["isSidechain"] as? Bool == true { return }
+        // After /compact (or an automatic one) the summary is written as a user record: it isn't
+        // something the person said, and it read as a page-long "you" bubble.
+        if type == "user", obj["isCompactSummary"] as? Bool == true { return }
         let uuid = obj["uuid"] as? String ?? UUID().uuidString
+        let at = (obj["timestamp"] as? String).flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }
         if type == "queue-operation" {
             let content = obj["content"] as? String
             switch obj["operation"] as? String {
@@ -129,7 +188,7 @@ public enum ChatTranscript {
         if type == "attachment", let a = obj["attachment"] as? [String: Any],
            a["type"] as? String == "queued_command",
            (a["origin"] as? [String: Any])?["kind"] as? String ?? "human" == "human" {
-            if let t = userText(a["prompt"]) { out.append(ChatMessage(id: uuid, kind: .user, text: t)) }
+            if let t = userText(a["prompt"]) { out.append(ChatMessage(id: uuid, kind: .user, text: t)); turnAt = at }
             return
         }
         guard let message = obj["message"] as? [String: Any] else { return }
@@ -137,6 +196,7 @@ public enum ChatTranscript {
         switch type {
         case "user":
             if let text = userText(message["content"]) {
+                turnAt = at
                 out.append(ChatMessage(id: uuid, kind: .user, text: text, model: ChatTranscript.switched(text, from: out.last { $0.model != nil }?.model)))
             }
             // a question's result: {"answers": {question: label}}; an error result = dismissed
@@ -150,6 +210,10 @@ public enum ChatTranscript {
         case "assistant":
             guard let blocks = message["content"] as? [[String: Any]] else { return }
             let model = modelLabel(message["model"] as? String, obj["effort"] as? String)
+            let from = out.count
+            defer {
+                if let at, let turnAt { for k in from..<out.count { out[k].secs = Int(at.timeIntervalSince(turnAt)) } }
+            }
             for (i, block) in blocks.enumerated() {
                 let id = "\(uuid)-\(i)"
                 switch block["type"] as? String {
@@ -232,6 +296,130 @@ public enum ChatTranscript {
         default: break
         }
         }
+
+        private mutating func feedAgy(_ line: String) {
+            guard let data = line.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let type = obj["type"] as? String else { return }
+            let step = (obj["step_index"] as? Int).map(String.init) ?? (obj["created_at"] as? String ?? UUID().uuidString)
+
+            switch type {
+            case "USER_INPUT":
+                guard obj["source"] as? String == "USER_EXPLICIT",
+                      let content = obj["content"] as? String,
+                      let text = ChatTranscript.agyUserText(content) else { return }
+                out.append(ChatMessage(id: "agy-u-\(step)", kind: .user, text: text))
+
+            case "PLANNER_RESPONSE":
+                let model = ChatTranscript.modelLabel(obj["model"] as? String, nil)
+                if let calls = obj["tool_calls"] as? [[String: Any]] {
+                    for (i, tc) in calls.enumerated() {
+                        guard let rawName = tc["name"] as? String, rawName != "update_steps" else { continue }
+                        let args = tc["args"] as? [String: Any]
+                        let (label, detail) = ChatTranscript.agyToolSummary(name: rawName, args: args)
+                        out.append(ChatMessage(id: "agy-t-\(step)-\(i)", kind: .tool, text: label, detail: detail, model: model))
+                    }
+                }
+                if let rawContent = obj["content"] as? String {
+                    let text = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        out.append(ChatMessage(id: "agy-a-\(step)", kind: .assistant, text: text, model: model))
+                    }
+                }
+
+            default:
+                break
+            }
+        }
+    }
+
+    /// Extracts the human request from agy's `<USER_REQUEST>…</USER_REQUEST>` envelope,
+    /// skipping pure `<CONTEXT_SUMMARY>` compaction messages.
+    private static func agyUserText(_ raw: String) -> String? {
+        if let m = raw.firstMatch(of: #/<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>/#) {
+            let inner = String(m.1).trimmingCharacters(in: .whitespacesAndNewlines)
+            return inner.isEmpty ? nil : inner
+        }
+        var stripped = raw
+        if let meta = stripped.range(of: "<ADDITIONAL_METADATA>") {
+            stripped = String(stripped[..<meta.lowerBound])
+        }
+        stripped = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stripped.isEmpty, !stripped.hasPrefix("<CONTEXT_SUMMARY>") else { return nil }
+        return stripped
+    }
+
+    private static func unquoteAgyArg(_ value: Any?) -> String? {
+        guard var s = value as? String else { return nil }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count >= 2 && s.hasPrefix("\"") && s.hasSuffix("\"") {
+            s = String(s.dropFirst().dropLast())
+        }
+        return s.isEmpty ? nil : s
+    }
+
+    private static func agyToolSummary(name: String, args: [String: Any]?) -> (String, String?) {
+        let prettyName: String
+        let primaryArg: String?
+        let detailArg: String?
+
+        switch name {
+        case "run_command":
+            prettyName = "Bash"
+            primaryArg = unquoteAgyArg(args?["toolSummary"]) ?? unquoteAgyArg(args?["CommandLine"])
+            detailArg = unquoteAgyArg(args?["CommandLine"])
+        case "read_file":
+            prettyName = "Read"
+            let path = unquoteAgyArg(args?["Path"])
+            primaryArg = path.map { ($0 as NSString).lastPathComponent }
+            detailArg = path
+        case "edit_file":
+            prettyName = "Edit"
+            let path = unquoteAgyArg(args?["Path"])
+            primaryArg = path.map { ($0 as NSString).lastPathComponent }
+            detailArg = path
+        case "write_file":
+            prettyName = "Write"
+            let path = unquoteAgyArg(args?["Path"])
+            primaryArg = path.map { ($0 as NSString).lastPathComponent }
+            detailArg = path
+        case "search_web":
+            prettyName = "Search"
+            primaryArg = unquoteAgyArg(args?["query"])
+            detailArg = primaryArg
+        case "invoke_subagent":
+            prettyName = "Agent"
+            primaryArg = unquoteAgyArg(args?["Role"]) ?? unquoteAgyArg(args?["TypeName"])
+            detailArg = unquoteAgyArg(args?["Prompt"])
+        case "call_mcp_tool":
+            prettyName = unquoteAgyArg(args?["ServerName"]) ?? "MCP"
+            primaryArg = unquoteAgyArg(args?["ToolName"])
+            detailArg = nil
+        default:
+            prettyName = name
+            let fallbackKeys = ["toolSummary", "Description", "Path", "CommandLine", "query", "ToolName", "Action"]
+            primaryArg = fallbackKeys.compactMap { unquoteAgyArg(args?[$0]) }.first
+            detailArg = nil
+        }
+
+        let cleanPrimary = primaryArg?
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let label: String
+        if var p = cleanPrimary, !p.isEmpty {
+            if p.count > 90 { p = String(p.prefix(90)) + "…" }
+            label = "\(prettyName) · \(p)"
+        } else {
+            label = prettyName
+        }
+
+        let detail: String?
+        if let d = detailArg, !d.isEmpty, d != cleanPrimary {
+            detail = d.count > 1500 ? String(d.prefix(1500)) + "…" : d
+        } else {
+            detail = nil
+        }
+        return (label, detail)
     }
 
     /// User content is either a plain string or an array of blocks; slash
@@ -303,7 +491,8 @@ public enum ChatTranscript {
         return d.count > 1500 ? String(d.prefix(1500)) + "…" : d
     }
 
-    private static func toolLabel(_ name: String, _ input: [String: Any]?) -> String {
+    /// A tool call on one line: "Bash · make mac". The chat view's folded row, the board's "what it is doing".
+    public static func toolLabel(_ name: String, _ input: [String: Any]?) -> String {
         let detail = detailKeys
             .compactMap { input?[$0] as? String }
             .first { !$0.isEmpty }?

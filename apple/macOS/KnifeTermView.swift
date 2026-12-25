@@ -101,6 +101,7 @@ final class KnifeTermView: LocalProcessTerminalView {
         ring.append(data)
         super.dataReceived(slice: data)
         DispatchQueue.main.async { [weak self] in
+            Perf.outputChunks &+= 1
             self?.onOutput?()
             self?.scheduleLinkScan()
             self?.inputOutputArrived()
@@ -349,6 +350,21 @@ final class KnifeTermView: LocalProcessTerminalView {
         super.send(source: source, data: data)
     }
 
+    /// Keys one at a time, 150 ms apart — a menu reads a burst as one unknown key — and behind
+    /// any typeLine, paste or press still going out, so input keeps the order it was given in.
+    func press(_ seqs: [String]) {
+        let start = max(0, typeFreeAt.timeIntervalSinceNow)
+        for (i, s) in seqs.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + start + 0.15 * Double(i)) { [weak self] in self?.send(txt: s) }
+        }
+        typeFreeAt = Date().addingTimeInterval(start + 0.15 * Double(seqs.count))
+    }
+
+    /// Answer the menu on screen with its option `n` (1-based). A guest tab sends the digit and
+    /// the Mac running the session presses the keys (SyncPublisher.consumePage): keys sent from
+    /// here would not arrive a gap apart.
+    func pick(_ n: Int, of p: ScreenPrompt) { press(remoteSend == nil ? p.keys(picking: n) : ["\(n)"]) }
+
     /// Type a line the way a person does, then Enter. Claude Code reads a fast burst of input as a
     /// paste — it tags it <pasted_content> for the model ("may not be the user's own words") and takes
     /// a CR inside it as a newline — so text goes out in 256-character writes 15 ms apart, newlines
@@ -399,7 +415,7 @@ final class KnifeTermView: LocalProcessTerminalView {
         return done
     }
     private var typeFreeAt = Date.distantPast // when the last typeLine's Enter (or typeText's last chunk) will have gone out
-    var typing: Bool { typeFreeAt > Date() }   // a typeLine/paste is still going out: a bare Enter queues behind it
+    var typing: Bool { typeFreeAt > Date() }   // a typeLine, paste or press is still going out: a bare Enter queues behind it
 
     /// Paste text as one bracketed paste (no Enter), queued behind any typeLine in flight.
     func paste(_ text: String) {
@@ -462,7 +478,7 @@ final class KnifeTermView: LocalProcessTerminalView {
         return out.joined(separator: "\n")
     }
 
-    func styledScreen() -> Data {
+    func styledScreen(lastActivity: Date? = nil, dormant: Bool? = nil) -> Data {
         let t = getTerminal()
         var lines: [[TermRun]] = []
         for row in 0..<t.rows {
@@ -499,8 +515,15 @@ final class KnifeTermView: LocalProcessTerminalView {
             lines.append(runs)
         }
         while let l = lines.last, l.isEmpty { lines.removeLast() }
-        return StyledScreen(lines: lines).encoded()
+        let at = t.getCursorLocation() // counted on the live screen, so it means nothing while scrolled back
+        return StyledScreen(lines: lines, cursor: cursorShown && !scrolledBack ? [at.x, at.y] : nil,
+                            lastActivity: lastActivity, dormant: dormant).encoded()
     }
+
+    // SwiftTerm keeps this to itself.
+    private var cursorShown = true
+    override func showCursor(source: Terminal) { cursorShown = true; super.showCursor(source: source) }
+    override func hideCursor(source: Terminal) { cursorShown = false; super.hideCursor(source: source) }
 
     private static func colorCode(_ c: Attribute.Color) -> Int? {
         switch c {

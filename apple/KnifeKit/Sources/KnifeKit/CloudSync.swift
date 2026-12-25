@@ -36,14 +36,35 @@ public struct TabSnapshot: Sendable {
 
 /// Tab ids are per Mac, so several can publish into one zone: each starts at a stable hash of
 /// its machine name × 10000 (records are "tab-<id>", Input/Seen/Close carry the id).
+///
+/// Ids carry on from launch to launch rather than starting over. A tab's shell exports its id as KNIFE_TAB, and a
+/// process started from it can outlive the launch (a detached tmux server, a dev server spawning `claude -p`). When
+/// every launch numbered its tabs from the base, such a process's hooks lit whichever tab got that id the next time.
 public enum TabIds {
+    public static let blockSize = 10_000
+
     public static func base(machine: String) -> Int {
         let h = machine.utf8.reduce(5381) { ($0 &* 33 &+ Int($1)) & 0x7fff_ffff }
-        return (h % 900 + 100) * 10_000 + 1
+        return (h % 900 + 100) * blockSize + 1
+    }
+
+    /// Before ids carried on, every launch numbered its tabs from the base; no launch got near this many.
+    static let oldLaunchIds = 1_000
+
+    /// This launch's first id: the one saved by the last launch when it lies in this machine's block; otherwise
+    /// (first run, or a renamed Mac) past the ids every launch used to hand out.
+    public static func first(saved: Int?, base: Int) -> Int {
+        if let saved, (base..<base + blockSize).contains(saved) { return saved }
+        return base + oldLaunchIds
+    }
+
+    /// The id after `id`, wrapping to the start of this machine's block.
+    public static func after(_ id: Int, base: Int) -> Int {
+        id + 1 < base + blockSize ? id + 1 : base
     }
     /// Which of `machines` runs this tab.
     public static func machine(of tabId: Int, among machines: [String]) -> String? {
-        machines.first { let b = base(machine: $0); return (b..<b + 10_000).contains(tabId) }
+        machines.first { let b = base(machine: $0); return (b..<b + blockSize).contains(tabId) }
     }
 }
 
@@ -61,15 +82,22 @@ public struct MirroredTab: Identifiable, Sendable, Codable {
     public var styled: Data
     public var chat: Data
     public var updatedAt: Date
+    public var lastActivity: Date?
+    public var dormant: Bool?
     public var share: SharedZone?    // set when this tab lives in someone else's zone (collaborative mode)
+
+    /// Real user/agent activity timestamp from Mac when available, falling back to CloudKit publish time.
+    public var activityDate: Date { lastActivity ?? updatedAt }
 
     public init(id: String, tabId: Int, title: String, emoji: String, cwd: String?,
                 order: Int, cols: Int, rows: Int, working: Bool, attention: Bool,
-                styled: Data, chat: Data, updatedAt: Date, share: SharedZone? = nil) {
+                styled: Data, chat: Data, updatedAt: Date,
+                lastActivity: Date? = nil, dormant: Bool? = nil, share: SharedZone? = nil) {
         self.id = id; self.tabId = tabId; self.title = title; self.emoji = emoji
         self.cwd = cwd; self.order = order; self.cols = cols; self.rows = rows
         self.working = working; self.attention = attention
-        self.styled = styled; self.chat = chat; self.updatedAt = updatedAt; self.share = share
+        self.styled = styled; self.chat = chat; self.updatedAt = updatedAt
+        self.lastActivity = lastActivity; self.dormant = dormant; self.share = share
     }
 }
 
@@ -171,6 +199,8 @@ public struct RemoteSeen: Sendable {
     public let recordID: CKRecord.ID
     public let tabId: Int
     public let ts: Date
+    /// Not a viewing: the phone wants a longer stretch of this tab's chat (CloudSync.sendMore).
+    public var more: Bool { recordID.recordName.hasPrefix("more-") }
 }
 
 public struct ZoneDelta: Sendable {
@@ -422,9 +452,11 @@ public final class CloudSync: @unchecked Sendable {
     /// (the push payload carries the text). Creating it is the event; it is
     /// deleted right away so the zone doesn't fill with thousands of dead
     /// alerts — which made every from-scratch fetch crawl through them all.
-    public func publishAlert(tabTitle: String, message: String) async throws {
+    public func publishAlert(tabTitle: String, message: String, tabId: Int? = nil) async throws {
+        // The tab rides in the record name — the one thing a push always carries, and the Alert type
+        // cannot grow a field without a Production schema deploy.
         let r = CKRecord(recordType: "Alert",
-                         recordID: CKRecord.ID(recordName: "alert-\(Int.random(in: 0..<64))", zoneID: zoneID)) // see slot()
+                         recordID: CKRecord.ID(recordName: "alert-\(tabId ?? Int.random(in: 0..<64))", zoneID: zoneID))
         r["tabTitle"] = tabTitle as CKRecordValue
         r["message"] = message as CKRecordValue
         r["ts"] = Date() as CKRecordValue
@@ -540,23 +572,37 @@ public final class CloudSync: @unchecked Sendable {
     /// Typed into a tab: our own Mac's, or a shared one (then the record is a child of the
     /// host's Tab record, in the host's zone — that's what makes it part of the share).
     public func sendInput(to tab: MirroredTab, text: String) async throws {
-        guard let zone = tab.share else { return try await sendInput(tabId: tab.tabId, text: text) }
-        let r = CKRecord(recordType: "Input",
-                         recordID: CKRecord.ID(recordName: slot("input"), zoneID: zone.zoneID))
-        r["tabId"] = tab.tabId as CKRecordValue
-        r["data"] = text as CKRecordValue
-        r["ts"] = Date() as CKRecordValue
-        r.parent = CKRecord.Reference(recordID: CKRecord.ID(recordName: "tab-\(tab.tabId)", zoneID: zone.zoneID), action: .none)
-        try await modify(db: sharedDB, save: [r], delete: nil)
+        try await sendInput(tabId: tab.tabId, share: tab.share, text: text)
     }
 
-    public func sendInput(tabId: Int, text: String) async throws {
-        let r = CKRecord(recordType: "Input",
-                         recordID: CKRecord.ID(recordName: slot("input"), zoneID: zoneID))
+    /// `ts` is the input's identity as well as its time: a retry of a save that may have landed
+    /// carries the same one, and the Mac types a (tab, ts, text) once. (A field for an id would
+    /// need a Production schema deploy.)
+    public func sendInput(tabId: Int, share: SharedZone? = nil, text: String, ts: Date = Date()) async throws {
+        let zone = share?.zoneID ?? zoneID
+        let r = CKRecord(recordType: "Input", recordID: CKRecord.ID(recordName: slot("input"), zoneID: zone))
         r["tabId"] = tabId as CKRecordValue
         r["data"] = text as CKRecordValue
+        r["ts"] = ts as CKRecordValue
+        if share != nil {
+            r.parent = CKRecord.Reference(recordID: CKRecord.ID(recordName: "tab-\(tabId)", zoneID: zone), action: .none)
+        }
+        try await modify(db: share == nil ? nil : sharedDB, save: [r], delete: nil)
+    }
+
+    /// iOS: ask the Mac for a longer stretch of a tab's chat (it publishes the last 50 messages
+    /// until asked). A Seen record under another name — no new record type without a Production
+    /// schema deploy — so a Mac too old to know it only clears the tab's dot.
+    public func sendMore(tabId: Int) async throws {
+        let r = CKRecord(recordType: "Seen", recordID: CKRecord.ID(recordName: "more-\(tabId)", zoneID: zoneID))
+        r["tabId"] = tabId as CKRecordValue
         r["ts"] = Date() as CKRecordValue
         try await modify(save: [r], delete: nil)
+    }
+
+    /// One of our own tabs whole — its screen and chat — for the session being looked at.
+    public func fetchTab(_ tab: MirroredTab) async throws -> MirroredTab {
+        Self.tab(try await db.record(for: CKRecord.ID(recordName: "tab-\(tab.tabId)", zoneID: zoneID)), share: nil)
     }
 
     /// iOS: tell the Mac a tab was viewed (clears its attention flag).
@@ -590,6 +636,9 @@ public final class CloudSync: @unchecked Sendable {
     /// an Open record as "job:<text>" — a new record type would need a
     /// Production schema deploy, and the executor already consumes Opens.
     public static let jobPrefix = "job:"
+    /// Between the keystrokes of one Input record from a guest Mac (Collab.send): the host presses
+    /// them one at a time. Esc then "n" is two keys; run together they would read as Alt-n.
+    public static let keySeparator: Character = "\u{1e}"
     /// An Input whose data is this + base64 JPEG is a photo from the phone: the Mac saves it and
     /// pastes the path. Rides in Input.data (records cap at 1 MB) — no Production schema deploy.
     public static let imagePrefix = "\u{1}knife-image:"
@@ -630,14 +679,17 @@ public final class CloudSync: @unchecked Sendable {
     /// The zone's changes since the saved token — at most a few seconds' worth of pages;
     /// `more` says to call again. The token is saved with each batch, so a long catch-up
     /// survives the app being suspended instead of starting over each time.
-    public func fetchChanges() async throws -> ZoneDelta {
+    /// `rowsOnly` leaves a tab's `chat` blob on the server (`rowKeys`): `styled` stays in so our
+    /// sidebar keeps `lastActivity`, `dormant`, usage bars and permission prompts fresh while still
+    /// skipping 90%+ of payload bytes. `fetchTab` gets `chat` whole for the viewed tab.
+    public func fetchChanges(rowsOnly: Bool = false) async throws -> ZoneDelta {
         let t0 = Date()
         var delta = ZoneDelta()
         delta.full = changeToken == nil
         var token = changeToken, tombstones = 0, pages = 0
         do {
           repeat {
-            let (mods, deletions, next, moreComing) = try await zoneChanges(since: token)
+            let (mods, deletions, next, moreComing) = try await zoneChanges(db: db, zoneID: zoneID, since: token, keys: rowsOnly ? Self.rowKeys : nil)
             delta.absorb(mods, deletions: deletions)
             tombstones += deletions.count
             token = next; delta.more = moreComing; pages += 1
@@ -655,7 +707,7 @@ public final class CloudSync: @unchecked Sendable {
             // expensive path, and a server hiccup is not a reason to take it.
             Self.log("change token expired, resyncing from scratch")
             changeToken = nil
-            return try await fetchChanges()
+            return try await fetchChanges(rowsOnly: rowsOnly)
         } catch {
             Self.log("fetch failed: \(error)")
             throw error
@@ -698,7 +750,9 @@ public final class CloudSync: @unchecked Sendable {
     }
 
     static func tab(_ record: CKRecord, share: SharedZone?) -> MirroredTab {
-        MirroredTab(
+        let styledData = record["styled"] as? Data ?? Data()
+        let screenMeta = StyledScreen.decode(styledData)
+        return MirroredTab(
             id: share.map { "\($0.owner)/" }.map { $0 + record.recordID.recordName } ?? record.recordID.recordName,
             tabId: record["tabId"] as? Int ?? 0,
             title: record["title"] as? String ?? "shell",
@@ -709,9 +763,11 @@ public final class CloudSync: @unchecked Sendable {
             rows: record["rows"] as? Int ?? 24,
             working: (record["working"] as? Int ?? 0) == 1,
             attention: (record["attention"] as? Int ?? 0) == 1,
-            styled: record["styled"] as? Data ?? Data(),
+            styled: styledData,
             chat: record["chat"] as? Data ?? Data(),
             updatedAt: record["updatedAt"] as? Date ?? .distantPast,
+            lastActivity: screenMeta?.lastActivity,
+            dormant: screenMeta?.dormant,
             share: share)
     }
 
@@ -777,16 +833,15 @@ public final class CloudSync: @unchecked Sendable {
         }
     }
 
-    private func zoneChanges(since token: CKServerChangeToken?) async throws
-        -> (mods: [CKRecord], deletions: [String], token: CKServerChangeToken?, more: Bool) {
-        try await zoneChanges(db: db, zoneID: zoneID, since: token)
-    }
+    /// A tab's row (everything but `chat`, keeping `styled` so `lastActivity`/`dormant`/usage bars stay fresh) and a project list.
+    static let rowKeys: [CKRecord.FieldKey] = ["tabId", "title", "emoji", "cwd", "order", "cols", "rows", "working", "attention", "updatedAt", "styled", "list", "ts"]
 
-    private func zoneChanges(db: CKDatabase, zoneID: CKRecordZone.ID, since token: CKServerChangeToken?) async throws
+    private func zoneChanges(db: CKDatabase, zoneID: CKRecordZone.ID, since token: CKServerChangeToken?, keys: [CKRecord.FieldKey]? = nil) async throws
         -> (mods: [CKRecord], deletions: [String], token: CKServerChangeToken?, more: Bool) {
         try await withCheckedThrowingContinuation { cont in
             let cfg = CKFetchRecordZoneChangesOperation.ZoneConfiguration()
             cfg.previousServerChangeToken = token
+            cfg.desiredKeys = keys
             let op = CKFetchRecordZoneChangesOperation(recordZoneIDs: [zoneID], configurationsByRecordZoneID: [zoneID: cfg])
             var mods: [CKRecord] = []
             var deletions: [String] = []
@@ -845,6 +900,7 @@ public final class CloudSync: @unchecked Sendable {
     private func runModify(db: CKDatabase, save: [CKRecord]?, delete: [CKRecord.ID]?) async throws {
         let op = CKModifyRecordsOperation(recordsToSave: save, recordIDsToDelete: delete)
         op.savePolicy = .allKeys // single writer per record: last write wins
+        op.configuration.timeoutIntervalForResource = 60 // the default is 7 days: one lost save held everything queued behind it
         var recordError: Error?
         op.perRecordSaveBlock = { _, result in
             // in an atomic batch every other record fails with "Batch Request Failed"; keep the cause

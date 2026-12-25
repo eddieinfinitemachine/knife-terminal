@@ -12,6 +12,8 @@ import KnifeKit
 /// ⌘F finds within the session: every hit highlighted, ⌘G / ⌘⇧G step through them.
 /// Lines typed in the composer go to the tab like the phone's; a leading / lists the CLI's slash
 /// commands (built-ins + skills on disk), ↑↓ Tab ⏎ complete, a known command tints the field. No transcript → the terminal.
+/// Zen (footer 'zen'): only your prompts, questions and each turn's final reply. ↑ in an empty composer
+/// recalls earlier prompts. 'cite' (⌘') quotes the text selected in a reply into the composer.
 struct ChatPane: View {
     @ObservedObject var controller: KnifeWindowController
     @ObservedObject var tab: TabModel
@@ -27,12 +29,13 @@ struct ChatPane: View {
     @State private var echoes: [(text: String, sent: Date)] = [] // sent, not yet in the transcript (≤30s: a prompt answer never lands)
     @State private var finding = false
     @State private var expanded: Set<String> = [] // opened tool runs (first call's id) and single calls
-    @State private var prompt: ScreenPrompt? // a numbered menu on the tab's screen (permission prompt)
+    @State private var prompt: ScreenPrompt? // a menu on the tab's screen (permission prompt, folder trust)
     @State private var askStep: [String: Int] = [:]              // question card → question now up in the terminal
     @State private var askPicked: [String: [Int: Set<Int>]] = [:] // question card → question → options clicked here
     @State private var query = ""
     @State private var hit = 0
     @State private var dropped = "" // files dropped on the pane, quoted — the composer appends them to its draft
+    @AppStorage("chatZen") private var zen = false
     @FocusState private var findFocused: Bool
 
     // ponytail: hits are per message — ⌘G jumps message to message, all occurrences inside one
@@ -134,10 +137,21 @@ struct ChatPane: View {
                 .padding(.horizontal, 16).padding(.top, 8)
             }
             // its own view: a keystroke re-renders the field, not every message above it
-            Composer(font: mono(12), controller: controller, codex: codex, cwd: cwd, accent: accent, dropped: $dropped) { text in
-                tab.whenAgentUp { tab.view.typeLine(text) }
-                // shown at once; the transcript's copy (user record or queue entry) replaces it
-                echoes.append((text.trimmingCharacters(in: .whitespacesAndNewlines), Date()))
+            HStack(alignment: .bottom, spacing: 0) {
+                Composer(font: mono(12), controller: controller, codex: codex, cwd: cwd, accent: accent, history: history, dropped: $dropped, next: goNext) { text in
+                    tab.whenAgentUp { tab.view.typeLine(text) }
+                    // shown at once; the transcript's copy (user record or queue entry) replaces it
+                    echoes.append((text.trimmingCharacters(in: .whitespacesAndNewlines), Date()))
+                }
+                if let f = tab.fork {
+                    Button("fork") { controller.addTab(f) }.buttonStyle(.plain).font(mono(10)).foregroundStyle(theme.muted)
+                        .help("open a copy of this session in a new tab: ask a side question while this one keeps working")
+                        .padding(.trailing, 10).padding(.bottom, 11)
+                }
+                Button("cite", action: cite).buttonStyle(.plain).font(mono(10)).foregroundStyle(theme.muted)
+                    .keyboardShortcut("'", modifiers: .command)
+                    .help("quote the text selected in a reply into your message  ⌘'")
+                    .padding(.trailing, 16).padding(.bottom, 11)
             }
         }
         // files dropped anywhere on the chat land in the composer as shell-quoted paths, like a drop on the terminal
@@ -152,15 +166,31 @@ struct ChatPane: View {
         }
     }
 
+    /// ⌘⏎ sent the prompt: on to the next tab that is waiting on you, if there is one.
+    private func goNext() {
+        let all = AppModel.shared.windows.flatMap(\.tabs)
+        guard let i = all.firstIndex(where: { $0 === tab }),
+              let t = (all[(i + 1)...] + all[..<i]).first(where: \.attention) else { return }
+        AppModel.shared.window(of: t)?.activate(t.id)
+    }
+
+    /// "42s", "4m 12s", "1h 3m"
+    static func span(_ s: Int) -> String {
+        s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3600)h \(s % 3600 / 60)m"
+    }
+
     /// What's in progress: the newest tool call when it's the transcript's last entry — a
     /// folded run hides it, so the whole command shows here until Claude's next block lands.
     @ViewBuilder
     private var workingRow: some View {
-        let live = msgs.last.flatMap { $0.kind == .tool ? $0 : nil }
+        let live = zen ? nil : msgs.last.flatMap { $0.kind == .tool ? $0 : nil }
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 PulseDot(color: accent, size: 6)
-                Text("working…" + (live.map { " › " + $0.text } ?? "")).font(mono(11)).lineLimit(1).foregroundStyle(theme.muted)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text("working…" + (tab.workingSince.map { " " + Self.span(Int(Date().timeIntervalSince($0))) } ?? "")
+                         + (live.map { " › " + $0.text } ?? "")).font(mono(11)).lineLimit(1).foregroundStyle(theme.muted)
+                }
             }
             if let d = live?.detail { Text(d).font(mono(10)).lineLimit(6).foregroundStyle(theme.faint).padding(.leading, 12) }
         }
@@ -270,7 +300,7 @@ struct ChatPane: View {
         .overlay(Rectangle().stroke(live ? ansi(3) : Color.primary.opacity(0.15), lineWidth: 1))
     }
 
-    /// A permission prompt (or any numbered menu) read off the screen; a digit answers it.
+    /// A permission prompt (or any menu) read off the screen, answered with `KnifeTermView.pick`.
     private func promptCard(_ p: ScreenPrompt) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let t = p.title { Text(t).font(mono(10)).foregroundStyle(ansi(3)) }
@@ -280,7 +310,7 @@ struct ChatPane: View {
             }
             ForEach(p.options.indices, id: \.self) { i in
                 Button {
-                    send(["\(i + 1)"])
+                    tab.view.pick(i + 1, of: p)
                     prompt = nil // answered; the next screen read confirms
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -309,12 +339,21 @@ struct ChatPane: View {
         askPicked[m.id] = picked
     }
 
-    /// Keys to the tab ~150 ms apart, like the `key` socket command — menus need the gap.
-    private func send(_ seqs: [String]) {
-        let view = tab.view
-        for (i, s) in seqs.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i)) { view.send(txt: s) }
+    private func send(_ seqs: [String]) { tab.view.press(seqs) }
+
+    /// The session's prompts, oldest first, for the composer's ↑ recall (a repeat right after itself once).
+    private var history: [String] {
+        msgs.reduce(into: []) { out, m in
+            if m.kind == .user, m.detail == nil, out.last != m.text { out.append(m.text) }
         }
+    }
+
+    /// Quote the text selected in a reply into the composer.
+    private func cite() {
+        guard let tv = controller.window?.firstResponder as? NSTextView, !tv.isEditable else { NSSound.beep(); return }
+        let picked = (tv.string as NSString).substring(with: tv.selectedRange()).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !picked.isEmpty else { NSSound.beep(); return }
+        dropped += picked.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n") + "\n\n"
     }
 
     // ─── Tool calls fold away: a run of them is one dim line until clicked ───
@@ -322,8 +361,9 @@ struct ChatPane: View {
     private enum Item: Identifiable {
         case msg(ChatMessage)
         case tools(String, [ChatMessage]) // run of 2+ calls, keyed by its first call's id
+        case note(String, String)         // "worked for 4m 12s" under a finished turn
         var id: String {
-            switch self { case .msg(let m): m.id; case .tools(let id, _): "run-" + id }
+            switch self { case .msg(let m): m.id; case .tools(let id, _): "run-" + id; case .note(let id, _): id }
         }
     }
 
@@ -338,10 +378,20 @@ struct ChatPane: View {
             }
             run = []
         }
-        for m in msgs {
-            if m.kind == .tool { run.append(m) } else { flush(); out.append(.msg(m)) }
+        // zen hides the work; find looks through all of it, so an open find bar shows everything
+        var last: ChatMessage? // the newest agent message of the turn being walked
+        func took() { // the turn is over: how long it worked, if long enough to be worth a line
+            if let l = last, let s = l.secs, s >= 10 { out.append(.note("took-" + l.id, "worked for " + Self.span(s))) }
+            last = nil
+        }
+        for m in zen && !finding ? ChatTranscript.zen(msgs, working: tab.working) : msgs {
+            if m.kind == .tool { run.append(m); last = m; continue }
+            flush()
+            if m.kind != .user { last = m } else if m.detail == nil { took() } // a queued prompt ends no turn
+            out.append(.msg(m))
         }
         flush()
+        if !tab.working { took() }
         for (i, e) in echoes.enumerated() {
             out.append(.msg(ChatMessage(id: "echo-\(i)-\(e.sent.timeIntervalSince1970)", kind: .user, text: e.text, detail: "sending")))
         }
@@ -352,6 +402,7 @@ struct ChatPane: View {
     private func item(_ i: Item) -> some View {
         switch i {
         case .msg(let m): row(m)
+        case .note(_, let t): Text(t).font(mono(10)).foregroundStyle(theme.faint)
         case .tools(let id, let run):
             let open = expanded.contains(id)
             var counts: [(String, Int)] = []
@@ -560,11 +611,37 @@ private struct Composer: View {
     let codex: Bool
     let cwd: String?
     let accent: Color
-    @Binding var dropped: String // set by the pane's drop handler; taken into the draft here
+    let history: [String] // the session's prompts, oldest first
+    @Binding var dropped: String // set by the pane's drop handler or 'cite'; taken into the draft here
+    let next: () -> Void // ⌘⏎: after sending, on to the next tab waiting on you
     let send: (String) -> Void
+    @AppStorage("promptStash") private var stashed = "" // drafts set aside (⌘S), newest last, U+001E between; shared by every tab
     @State private var draft = ""
     @FocusState private var focused: Bool
     @State private var pick = 0 // highlighted row of the slash menu
+    @State private var recall: Int? // the history entry now in the field
+
+    /// ↑ in an empty composer walks back through the session's prompts, ↓ forward again (past
+    /// the newest: empty). Edit a recalled prompt and it is a draft: the arrows move the cursor.
+    private func recallStep(_ d: Int) -> Bool {
+        if let r = recall, r < history.count, draft == history[r] {
+            let n = max(0, r + d)
+            recall = n < history.count ? n : nil
+            draft = n < history.count ? history[n] : ""
+            return true
+        }
+        guard d < 0, draft.isEmpty, let newest = history.last else { return false }
+        recall = history.count - 1; draft = newest
+        return true
+    }
+
+    /// ⌘S sets the draft aside; in an empty composer it brings the newest one back.
+    private func stash() {
+        var all = stashed.isEmpty ? [] : stashed.components(separatedBy: "\u{1E}")
+        if draft.isEmpty { guard let top = all.popLast() else { NSSound.beep(); return }; draft = top }
+        else { all.append(draft); draft = "" }
+        stashed = all.joined(separator: "\u{1E}"); recall = nil; focused = true
+    }
 
     /// Slash commands the CLI will take: its built-ins, plus skills + custom commands on disk
     /// (~/.claude/commands/*.md, ~/.claude/skills/*/ — Knife 2's config dir instead — and the project's .claude/ copies).
@@ -617,34 +694,54 @@ private struct Composer: View {
                 .padding(.vertical, 4)
                 .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.15)).frame(height: 1) }
             }
-            TextField("message", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain).font(font).lineLimit(1...6)
-                .focused($focused)
-                .foregroundStyle(isCommand ? accent : Color.primary)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .onChange(of: draft) { pick = 0 }
-                .onKeyPress(.upArrow) { guard !matches.isEmpty else { return .ignored }; pick = max(0, pick - 1); return .handled }
-                .onKeyPress(.downArrow) { guard !matches.isEmpty else { return .ignored }; pick = min(matches.prefix(8).count - 1, pick + 1); return .handled }
-                .onKeyPress(.tab) { guard !matches.isEmpty else { return .ignored }; complete(matches[pick]); return .handled }
-                .onKeyPress(.escape) { guard !matches.isEmpty else { return .ignored }; draft = ""; return .handled }
-                .onChange(of: dropped) {
-                    guard !dropped.isEmpty else { return }
-                    if !draft.isEmpty, !draft.hasSuffix(" ") { draft += " " }
-                    draft += dropped; dropped = ""
-                }
-                .onSubmit {
-                    guard !draft.isEmpty else { return }
-                    // ⏎ on a partial command completes the highlighted row; ⏎ again sends it
-                    if let t = typingCommand, !matches.isEmpty, matches[pick] != t { complete(matches[pick]); return }
-                    send(draft)
-                    draft = ""
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .knifeChatInsert)) { note in
-                    guard note.object as? KnifeWindowController === controller,
-                          let text = note.userInfo?["text"] as? String else { return }
-                    draft += text
-                    focused = true
-                }
+            HStack(alignment: .bottom, spacing: 0) {
+                TextField("message", text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain).font(font).lineLimit(1...6)
+                    .focused($focused)
+                    .foregroundStyle(isCommand ? accent : Color.primary)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .onChange(of: draft) { pick = 0 }
+                    .onKeyPress(.upArrow) {
+                        if recallStep(-1) { return .handled }
+                        guard !matches.isEmpty else { return .ignored }; pick = max(0, pick - 1); return .handled
+                    }
+                    .onKeyPress(.downArrow) {
+                        if recallStep(1) { return .handled }
+                        guard !matches.isEmpty else { return .ignored }; pick = min(matches.prefix(8).count - 1, pick + 1); return .handled
+                    }
+                    .onKeyPress(keys: [.return], phases: .down) { press in // ⌘⏎: send, then the next tab that needs you
+                        guard press.modifiers.contains(.command), !draft.isEmpty else { return .ignored }
+                        send(draft); draft = ""; recall = nil; next()
+                        return .handled
+                    }
+                    .onKeyPress(.tab) { guard !matches.isEmpty else { return .ignored }; complete(matches[pick]); return .handled }
+                    .onKeyPress(.escape) { guard !matches.isEmpty else { return .ignored }; draft = ""; return .handled }
+                    .onChange(of: dropped) {
+                        guard !dropped.isEmpty else { return }
+                        let sep = dropped.hasPrefix("> ") ? "\n" : " " // a quote starts its own line
+                        if !draft.isEmpty, !draft.hasSuffix(sep) { draft += sep }
+                        draft += dropped; dropped = ""; focused = true
+                    }
+                    .onSubmit {
+                        guard !draft.isEmpty else { return }
+                        // ⏎ on a partial command completes the highlighted row; ⏎ again sends it
+                        if let t = typingCommand, !matches.isEmpty, matches[pick] != t { complete(matches[pick]); return }
+                        send(draft)
+                        draft = ""; recall = nil
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .knifeChatInsert)) { note in
+                        guard note.object as? KnifeWindowController === controller,
+                              let text = note.userInfo?["text"] as? String else { return }
+                        draft += text
+                        focused = true
+                    }
+                let n = stashed.isEmpty ? 0 : stashed.components(separatedBy: "\u{1E}").count
+                Button(draft.isEmpty && n > 0 ? "unstash \(n)" : "stash", action: stash)
+                    .buttonStyle(.plain).font(mono(10)).foregroundStyle(.secondary)
+                    .keyboardShortcut("s", modifiers: .command)
+                    .help("set this draft aside; in an empty composer, bring the newest one back  ⌘S")
+                    .padding(.trailing, 10).padding(.bottom, 11)
+            }
         }
     }
 

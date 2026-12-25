@@ -11,7 +11,9 @@ final class AppModel: ObservableObject {
     let clips = ClipPile(path: Manifest.dir + "/clips.json")
     var windows: [KnifeWindowController] = []
     weak var mostRecentWindow: KnifeWindowController?
-    private var nextTabId = Manifest.tabIdBase
+    /// Carried on from the last launch (TabIds), so a KNIFE_TAB left in some long-lived process never names a new tab.
+    private var nextTabId = TabIds.first(saved: UserDefaults.standard.object(forKey: "knife.nextTabId") as? Int,
+                                         base: Manifest.tabIdBase)
     private var owner: [Int: KnifeWindowController] = [:] // tab id → window
     private var tabById: [Int: TabModel] = [:]
     var sync: SyncPublisher?
@@ -21,8 +23,17 @@ final class AppModel: ObservableObject {
     private var debounceTimer: Timer?
     private var backgroundTimer: Timer?
     private var backgroundScanning = false
+    private var agyScanning = false              // an agy title pass is out (refreshAgyTitles)
+    private var agyAgain = false                 // a pass was asked for while one was out: run another after it
+    private var agySoon: [Int: DispatchWorkItem] = [:] // per tab: a pass 1 s after its last agy hook
+    private var agyDBError: String?              // what SessionLog last said about agy's summaries db
 
-    func takeTabId() -> Int { defer { nextTabId += 1 }; return nextTabId }
+    func takeTabId() -> Int {
+        let id = nextTabId
+        nextTabId = TabIds.after(id, base: Manifest.tabIdBase)
+        UserDefaults.standard.set(nextTabId, forKey: "knife.nextTabId")
+        return id
+    }
 
     func tab(_ id: Int) -> TabModel? { tabById[id] }
     func window(of tab: TabModel) -> KnifeWindowController? { owner[tab.id] }
@@ -34,6 +45,8 @@ final class AppModel: ObservableObject {
     func reveal(_ tab: TabModel) {
         guard let wc = owner[tab.id] else { return }
         wc.showBoard = false
+        wc.showChief = false
+        UserDefaults.standard.set(false, forKey: "tasksView")
         wc.activate(tab.id)
         wc.window?.makeKeyAndOrderFront(nil)
     }
@@ -59,9 +72,11 @@ final class AppModel: ObservableObject {
             reason: "terminal sessions + socket server")
         HooksInstaller.upgrade()
         restoreSession()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { AppModel.shared.refreshAgyTitles() } // restored agy tabs
         saveTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in
             Task { @MainActor in
-                AppModel.shared.saveSession()
+                AppModel.shared.refreshAgyTitles { AppModel.shared.saveSession() } // the save sees this pass's conversations
+                Perf.flush()
                 for wc in AppModel.shared.windows { wc.refreshTabGroups() } // a cd, and groups reordered by recency
                 AppModel.shared.checkSocket()
             }
@@ -73,6 +88,19 @@ final class AppModel: ObservableObject {
             let publisher = SyncPublisher()
             sync = publisher
             publisher.start()
+        }
+        if !Instance.isSecondary {
+            ChiefClient.shared.start()
+            NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                Task { @MainActor in
+                    ChiefClient.shared.notifyFocus(tabId: AppModel.shared.frontWindow()?.activeId, appActive: true)
+                }
+            }
+            NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+                Task { @MainActor in
+                    ChiefClient.shared.notifyFocus(tabId: AppModel.shared.frontWindow()?.activeId, appActive: false)
+                }
+            }
         }
     }
 
@@ -101,7 +129,8 @@ final class AppModel: ObservableObject {
     func checkSocket() { socket?.rebindIfNeeded() }
 
     func shutdown() {
-        saveSession()
+        saveSession("quit")
+        quitSaved = true
         socket?.stop()
         for wc in windows { for t in wc.tabs { t.terminate() } }
     }
@@ -120,6 +149,8 @@ final class AppModel: ObservableObject {
         agents.removeValue(forKey: tab.id)
         mainDone.remove(tab.id)
         pendingStop[tab.id]?.cancel(); pendingStop.removeValue(forKey: tab.id)
+        clearAgy(tab.id); lastHook.removeValue(forKey: tab.id)
+        UsageStore.shared.forget(tab: tab.id)
         tab.background = BackgroundWork()
         saveSessionSoon()
         sync?.tabClosed(tab.id)
@@ -132,7 +163,7 @@ final class AppModel: ObservableObject {
     }
 
     func windowClosing(_ wc: KnifeWindowController) {
-        saveSession() // capture before the tabs die
+        saveSession("window closing") // capture before the tabs die
         for t in wc.tabs { t.terminate(); tabClosed(t, byUser: false) }
         wc.tabs.removeAll()
         windows.removeAll { $0 === wc }
@@ -193,11 +224,14 @@ final class AppModel: ObservableObject {
 
     func dispatchOpen(_ target: String, cmd: String? = nil) {
         guard var req = openRequest(for: target) else { return }
-        if let cmd { req.cmd = cmd }
+        if let cmd { req.cmd = cmd == "claude" ? ClaudeAccounts.shared.launchCommand() : cmd }
         if let cwd = req.cwd { Projects.touch(cwd) }
         let wc = frontWindow() ?? newWindow(withTab: false)
+        let restore: String? = (cmd == "claude")
+            ? ClaudeAccounts.shared.restoreCommand()
+            : req.cmd.flatMap { Agent(rawValue: $0)?.restoreCommand }
         wc.addTab(TabOptions(cwd: req.cwd, cmd: req.cmd, title: req.title,
-                             restoreCmd: ["claude": "claude -c", "codex": "codex resume --last"][req.cmd ?? ""],
+                             restoreCmd: restore,
                              lastActivity: Date()))
     }
 
@@ -233,7 +267,7 @@ final class AppModel: ObservableObject {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let wc = frontWindow() ?? newWindow(withTab: false)
         wc.addTab(TabOptions(cwd: dir, cmd: "git clone \(shellQuote(remote)) \(shellQuote(name)) && cd \(shellQuote(name)) && \(cmd)",
-                             title: name, restoreCmd: cmd == "claude" ? "claude -c" : "codex resume --last"))
+                             title: name, restoreCmd: Agent(rawValue: cmd)?.restoreCommand ?? cmd))
         return true
     }
 
@@ -247,11 +281,20 @@ final class AppModel: ObservableObject {
         let name = (dir as NSString).lastPathComponent
         if agents.isEmpty { return TabOptions(cwd: dir, title: name) }
         if agents.count == 1, let a = agents.first {
-            return TabOptions(cwd: dir, cmd: a.command, title: "\(name) · \(a.rawValue)", restoreCmd: a.restoreCommand)
+            let cmd = a == .claude ? ClaudeAccounts.shared.launchCommand() : a.command
+            let res = a == .claude ? ClaudeAccounts.shared.restoreCommand() : a.restoreCommand
+            return TabOptions(cwd: dir, cmd: cmd, title: "\(name) · \(a.rawValue)", restoreCmd: res)
         }
         let list = agents.map(\.rawValue).joined(separator: ",")
-        let env = mode == .auto ? "" : "KNIFE_MODE=\(mode.rawValue) "
-        let cmd = "\(env)bash \(shellQuote(debateScript)) \(shellQuote(list))"
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let debateDir = Manifest.dir + "/debates/open-\(stamp)"
+        let launchDir = Manifest.dir + "/launch"
+        let launchFile = launchDir + "/tab-open-\(stamp).sh"
+        var body = "#!/bin/bash\nexport KNIFE_MODE=\(mode.rawValue)\nexport KNIFE_DEBATE_DIR=\(shellQuote(debateDir))\n"
+        body += "exec bash \(shellQuote(debateScript)) \(shellQuote(list))\n"
+        try? FileManager.default.createDirectory(atPath: launchDir, withIntermediateDirectories: true)
+        try? body.write(toFile: launchFile, atomically: true, encoding: .utf8)
+        let cmd = "bash \(shellQuote(launchFile))"
         return TabOptions(cwd: dir, cmd: cmd, title: "\(name) · \(list)", restoreCmd: cmd)
     }
 
@@ -297,7 +340,14 @@ final class AppModel: ObservableObject {
         if agents.isEmpty { return (nil, nil) }
         if agents.count == 1, let a = agents.first {
             if a == .claude, let sid = tab.sessionId, sid.isSessionId {
-                return ("claude --resume \(sid)", "claude -c")
+                return (ClaudeAccounts.resumeCommand(sessionId: sid, filesDir: tab.transcriptPath), ClaudeAccounts.shared.restoreCommand())
+            }
+            if a == .agy, let cmd = AgyConversation.restoreCommand(conversation: tab.agyConversation) {
+                return (cmd, a.restoreCommand)
+            }
+            if a == .claude {
+                return (tab.used.contains(a) ? ClaudeAccounts.shared.restoreCommand() : ClaudeAccounts.shared.launchCommand(),
+                        ClaudeAccounts.shared.restoreCommand())
             }
             return (tab.used.contains(a) ? a.restoreCommand : a.command, a.restoreCommand)
         }
@@ -352,6 +402,11 @@ final class AppModel: ObservableObject {
     private var agents: [Int: Int] = [:]     // tab id → live subagent count
     private var mainDone: Set<Int> = []      // saw Stop; only background agents may still run
     private var pendingStop: [Int: DispatchWorkItem] = [:]
+    // agy sends no sub-agent hooks: its swarm's state comes from its own db (AgyTitles pass → applyAgyRun)
+    private var agyAgents: [Int: Int] = [:]  // tab id → agy sub-agents still running after the main agent stopped
+    private var agyHeld: Set<Int> = []       // a Stop's finish held until agy says the conversation is fully idle
+    private var agyIdleSeen: Set<Int> = []   // the last pass found it fully idle while the tab showed working
+    private var lastHook: [Int: (at: Date, agy: Bool)] = [:] // when the tab's last hook came, and whether agy sent it
     private let stopQuiet: TimeInterval = 2.0
 
     @discardableResult
@@ -386,16 +441,28 @@ final class AppModel: ObservableObject {
             guard let id = parts.first.flatMap({ Int($0) }), parts.count == 2 else { return nil }
             if let tab = tabById[id] { tab.working = false; markAttention(tab, fromBell: false) }
             chime()
-            sync?.publishAlert(tabTitle: tabById[id]?.title ?? "job", message: String(parts[1]))
+            sync?.publishAlert(tabTitle: tabById[id]?.title ?? "job", message: String(parts[1]), tabId: id)
+            return nil
+        }
+        // "status <tab> <json>" → Claude Code's status line payload (~/.claude/statusline.sh), for the usage panel
+        if trimmed.hasPrefix("status ") {
+            let parts = trimmed.split(separator: " ", maxSplits: 2)
+            if parts.count == 3, let id = Int(parts[1]), tabById[id] != nil { UsageStore.shared.take(tab: id, String(parts[2])) }
             return nil
         }
         guard let sp = trimmed.firstIndex(where: { $0 == " " || $0 == "\n" }) ?? (Int(trimmed) != nil ? trimmed.endIndex : nil),
               let id = Int(trimmed[trimmed.startIndex..<sp]) else { return nil }
+        // No such tab: one closed since, or a KNIFE_TAB from an earlier launch in a process that outlived it.
+        // Nothing to light, and no chime or alert for a turn no tab here runs.
+        guard tabById[id] != nil else { return nil }
+        Perf.hooks &+= 1
         var type = "stop"
         var hook: [String: Any] = [:]
         let rest = sp < trimmed.endIndex ? String(trimmed[trimmed.index(after: sp)...]) : ""
         if let data = rest.data(using: .utf8),
            let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            lastHook[id] = (Date(), j["hookEventName"] != nil)
+            if j["hookEventName"] != nil, tabById[id] != nil { agyHookLanded(id) } // agy's own shape: its title may have moved
             guard let h = AgentHook.normalized(j) else { return nil } // agy's payloads in Claude's shape; nil: an event we don't use
             hook = h
             type = (h["notification_type"] as? String) ?? (h["hook_event_name"] as? String) ?? type
@@ -413,16 +480,27 @@ final class AppModel: ObservableObject {
             }
             PromptRails.shared.hookFired(tab) // the transcript moved: the rail reads it again
         }
-        if type == "SessionStart" { return nil } // hooked only to learn the new transcript (/clear, resume)
+        if type == "SessionStart" { // hooked only to learn the new transcript (/clear, resume) and where the session lives
+            if let c = hook["cwd"] as? String, !c.isEmpty { tabById[id]?.sessionCwd = c }
+            return nil
+        }
+        let asking = hook["hook_event_name"] as? String == "PreToolUse" && hook["tool_name"] as? String == "AskUserQuestion"
         if let tab = tabById[id] { // a question is up from its PreToolUse until any non-notification event
-            if hook["hook_event_name"] as? String == "PreToolUse", hook["tool_name"] as? String == "AskUserQuestion" { tab.askStarted() }
+            if asking { tab.askStarted() }
             else if hook["hook_event_name"] as? String != "Notification" { tab.askEnded() }
         }
         attention(id: id, type: type, hook: hook)
+        if asking { tabById[id]?.moveWorkStatus(.needsYou) } // after attention: the question wins over its own working hook
+        if !Instance.isSecondary { ChiefClient.shared.notifyHook(tabId: id, type: type) }
         return nil
     }
 
-    /// Overseer primitives — the same things a person does with a tab:
+    /// Overseer & Chief primitives — the same things a person does with a tab:
+    ///   list                       JSON array of open tabs with join keys & status
+    ///   focused                    JSON {"tabId": <Int|null>, "appActive": <Bool>}
+    ///   focus <id>                 activate tab, clear board/tasks/chief, bring window forward
+    ///   open-agent <json>          {"runtime":"claude"|"agy"|"codex","dir":"...","resumeId"?,"claudeConfigDir"?,"activate"?:false}
+    ///   close <id>                 close a tab cleanly
     ///   open <dir> / shell <dir>   new tab in <dir> running claude / a plain shell → its id
     ///   type <id> <text>           text + ⏎ (paste-style, like the phone)
     ///   key <id> <keys…>           enter esc tab shift-tab space backspace up/down/left/right ctrl-<a-z> or a character
@@ -433,6 +511,114 @@ final class AppModel: ObservableObject {
     private func handleTabCommand(_ cmd: String) -> String {
         let parts = cmd.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
         let verb = parts.first ?? ""
+        if verb == "list" {
+            let activeId = frontWindow()?.activeId
+            let appActive = NSApp.isActive
+            let items: [[String: Any]] = windows.flatMap(\.tabs).map { tab in
+                let st: String = switch tab.status {
+                case .idle: "idle"
+                case .working: "working"
+                case .ready: "ready"
+                case .needsInput: "needsInput"
+                }
+                var row: [String: Any] = [
+                    "id": tab.id,
+                    "title": tab.title,
+                    "repoGroupKey": tab.repoGroup.key,
+                    "repoGroupName": tab.repoGroup.name,
+                    "shellPid": Int(tab.shellPid),
+                    "agents": tab.agents.map(\.rawValue),
+                    "status": st,
+                    "working": tab.working,
+                    "attention": tab.attention,
+                    "needsYou": tab.needsYou,
+                    "askPending": tab.askPending,
+                    "limited": tab.limited,
+                    "focused": appActive && tab.id == activeId,
+                ]
+                if let cwd = tab.currentCwd ?? tab.opts.cwd { row["cwd"] = cwd } else { row["cwd"] = NSNull() }
+                if let sid = tab.sessionId { row["sessionId"] = sid } else { row["sessionId"] = NSNull() }
+                if let agy = tab.agyConversation { row["agyConversation"] = agy } else { row["agyConversation"] = NSNull() }
+                if let tp = tab.transcriptPath { row["transcriptPath"] = tp } else { row["transcriptPath"] = NSNull() }
+                if let act = tab.activity { row["activity"] = act } else { row["activity"] = NSNull() }
+                if let la = tab.lastActivity { row["lastActivityMs"] = Int64(la.timeIntervalSince1970 * 1000) } else { row["lastActivityMs"] = NSNull() }
+                return row
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: items),
+                  let str = String(data: data, encoding: .utf8) else { return "[]" }
+            return str
+        }
+        if verb == "focused" {
+            let activeId = frontWindow()?.activeId
+            let payload: [String: Any] = [
+                "tabId": activeId as Any? ?? NSNull(),
+                "appActive": NSApp.isActive,
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let str = String(data: data, encoding: .utf8) else { return "{\"tabId\":null,\"appActive\":false}" }
+            return str
+        }
+        if verb == "open-agent" {
+            let jsonStr = String(cmd.dropFirst("open-agent".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let data = jsonStr.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rtRaw = obj["runtime"] as? String,
+                  let dirRaw = obj["dir"] as? String else { return "error: invalid open-agent json" }
+            let dir = (dirRaw as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else {
+                return "error: no such directory"
+            }
+            let resumeId = obj["resumeId"] as? String
+            let claudeConfigDir = obj["claudeConfigDir"] as? String
+            let activate = (obj["activate"] as? Bool) ?? false
+
+            let launchCmd: String
+            let restoreCmd: String
+            switch rtRaw {
+            case "claude":
+                if let resumeId, !resumeId.isEmpty {
+                    launchCmd = ClaudeAccounts.resumeCommand(sessionId: resumeId, filesDir: claudeConfigDir)
+                    restoreCmd = launchCmd
+                } else {
+                    launchCmd = ClaudeAccounts.shared.launchCommand()
+                    restoreCmd = ClaudeAccounts.shared.restoreCommand()
+                }
+            case "agy":
+                if let resumeId, !resumeId.isEmpty {
+                    launchCmd = "agy --conversation \(resumeId)"
+                    restoreCmd = launchCmd
+                } else {
+                    launchCmd = Agent.agy.command
+                    restoreCmd = Agent.agy.restoreCommand
+                }
+            case "codex":
+                if let resumeId, !resumeId.isEmpty {
+                    launchCmd = "codex resume \(resumeId)"
+                    restoreCmd = launchCmd
+                } else {
+                    launchCmd = Agent.codex.command
+                    restoreCmd = Agent.codex.restoreCommand
+                }
+            default:
+                return "error: unknown runtime \(rtRaw)"
+            }
+            Projects.touch(dir)
+            let wc = frontWindow() ?? newWindow(withTab: false)
+            let tab = wc.addTab(
+                TabOptions(cwd: dir, cmd: launchCmd, title: (dir as NSString).lastPathComponent,
+                           restoreCmd: restoreCmd, lastActivity: Date()),
+                activateIt: activate
+            )
+            if activate {
+                wc.showBoard = false
+                wc.showChief = false
+                UserDefaults.standard.set(false, forKey: "tasksView")
+                NSApp.activate(ignoringOtherApps: true)
+                wc.window?.makeKeyAndOrderFront(nil)
+            }
+            return String(tab.id)
+        }
         if verb == "open" || verb == "shell" {
             let dir = ((parts.dropFirst().joined(separator: " ")) as NSString).expandingTildeInPath
             var isDir: ObjCBool = false
@@ -449,8 +635,16 @@ final class AppModel: ObservableObject {
         guard let tab = tabById[id] else { return verb == "status" ? "gone" : "error: no tab \(id)" }
         let arg = parts.count > 2 ? parts[2] : ""
         switch verb {
+        case "focus":
+            reveal(tab)
+            NSApp.activate(ignoringOtherApps: true)
+            return "ok"
+        case "close":
+            owner[id]?.closeTab(id)
+            return "ok"
         case "type":
-            tab.working = false; tab.attention = false; tab.limited = false; tabStateChanged(tab)   // like a keypress: stale "waiting" cleared
+            if tab.working { tab.working = false }; if tab.attention { tab.attention = false }
+            tab.limited = false; tabStateChanged(tab)   // like a keypress: stale "waiting" cleared
             tab.whenAgentUp { tab.view.typeLine(arg) }
             return "ok"
         case "key":   // one or more keys, space-separated, ~150 ms apart (menus need the gap)
@@ -463,11 +657,9 @@ final class AppModel: ObservableObject {
                 else if k.count == 1 { seqs.append(k) }
                 else { return "error: unknown key \(k)" }
             }
-            tab.working = false; tab.attention = false; tab.limited = false; tabStateChanged(tab)
-            let view = tab.view
-            tab.whenAgentUp {
-                for (i, seq) in seqs.enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i)) { view.send(txt: seq) } }
-            }
+            if tab.working { tab.working = false }; if tab.attention { tab.attention = false }
+            tab.limited = false; tabStateChanged(tab)
+            tab.whenAgentUp { tab.view.press(seqs) }
             return "ok"
         case "read": return tab.view.plainScreen()
         case "links": return tab.view.linkSummary()
@@ -482,6 +674,7 @@ final class AppModel: ObservableObject {
     private func attention(id: Int, type: String, hook: [String: Any] = [:]) {
         defer { settleBackground(id) }
         let tab = tabById[id]
+        tab?.needsYou = type == "permission_prompt" || type == "elicitation_dialog"
         tab?.lastActivity = Date()
         if type == "StopFailure" { tab?.limited = hook["error"] as? String == "rate_limit" }
         else if type != "idle_prompt" { tab?.limited = false }   // the idle nag after it is no new turn
@@ -489,9 +682,14 @@ final class AppModel: ObservableObject {
             pendingStop[id]?.cancel(); pendingStop.removeValue(forKey: id)
             switch type {
             case "UserPromptSubmit":
-                agents[id] = 0; mainDone.remove(id) // fresh turn: recover from drift
+                agents[id] = 0; mainDone.remove(id); clearAgy(id) // fresh turn: recover from drift
+                if let p = hook["prompt"] as? String, !p.isEmpty { tab?.lastPrompt = p }
+                tab?.activity = nil
             case "PreToolUse", "PostToolUse":
                 mainDone.remove(id) // main loop active again (e.g. re-invoked after a task)
+                if type == "PreToolUse", let n = hook["tool_name"] as? String {
+                    tab?.activity = ChatTranscript.toolLabel(n, hook["tool_input"] as? [String: Any])
+                }
             case "SubagentStart":
                 agents[id] = (agents[id] ?? 0) + 1
             case "SubagentStop":
@@ -505,7 +703,8 @@ final class AppModel: ObservableObject {
             default: break
             }
             if let tab {
-                tab.status = .working
+                if tab.status != .working { tab.status = .working } // every tool call of every agent: publish only a change
+                tab.moveWorkStatus(.turnStarted)
                 if !tab.working {
                     tab.working = true
                     tabStateChanged(tab)
@@ -517,17 +716,23 @@ final class AppModel: ObservableObject {
         if type == "Stop" {
             tab?.lastReply = hook["last_assistant_message"] as? String
             mainDone.insert(id)
+            if hook["fully_idle"] as? Bool == false { // agy's swarm still runs: finish when agy's db says it's done
+                agyHeld.insert(id)
+                if (agyAgents[id] ?? 0) == 0 { agyAgents[id] = 1 }
+                return
+            }
             if (agents[id] ?? 0) > 0 { return } // background agents still running: finish on last SubagentStop
             scheduleStopFinish(id: id)
             return
         }
         if let tab, tab.working { tab.working = false; tabStateChanged(tab) }
-        if type == "SessionEnd" { agents.removeValue(forKey: id); mainDone.remove(id); return }
+        if type == "SessionEnd" { agents.removeValue(forKey: id); mainDone.remove(id); clearAgy(id); return }
         if let tab {
-            tab.status = .needsInput
+            if tab.status != .needsInput { tab.status = .needsInput }
+            if let e = WorkStatus.Event.attention(type) { tab.moveWorkStatus(e) } // not the idle nag: review stays
             markAttention(tab, fromBell: false)
         }
-        chime()
+        chime(needsYou: tab?.needsYou == true)
         // StopFailure: an API error ended the turn instead of a Stop (rate_limit, overloaded, …)
         let failure = (hook["error"] as? String).map { $0 == "rate_limit" ? "hit the usage limit" : "stopped on an API error (\($0))" }
         publishAlert(id: id, type: type, detail: type == "StopFailure" ? failure : hook["message"] as? String)
@@ -541,10 +746,12 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.pendingStop.removeValue(forKey: id)
             if let tab = self.tabById[id] {
-                tab.working = false
-                tab.status = .ready
+                if tab.working { tab.working = false }
+                if tab.status != .ready { tab.status = .ready }
+                tab.moveWorkStatus(.turnFinished)
                 self.markAttention(tab, fromBell: false)
                 self.tabStateChanged(tab)
+                Board.shared.turnEnded(tab)
             }
             self.settleBackground(id)
             self.chime()
@@ -557,13 +764,115 @@ final class AppModel: ObservableObject {
     /// `tab.background.agents` follows the hook state above: the live sub-agent count while the
     /// main turn has stopped and some are still running (a Stop that came early), else 0 — so it
     /// clears on UserPromptSubmit, when the last SubagentStop lets the stop finish, and on SessionEnd.
-    /// Background commands go the moment a turn starts: what runs then is Claude's to wait on.
+    /// Plus agy's sub-agents, which send no hooks: counted from agy's db (applyAgyRun), kept apart
+    /// so a hook can't zero them. Background commands go the moment a turn starts: what runs then is
+    /// Claude's to wait on.
     private func settleBackground(_ id: Int) {
         guard let tab = tabById[id] else { return }
         var b = tab.background
-        b.agents = mainDone.contains(id) ? agents[id] ?? 0 : 0
+        b.agents = (mainDone.contains(id) ? agents[id] ?? 0 : 0) + (agyAgents[id] ?? 0)
         if b != tab.background { tab.background = b }
         if !tab.background.commands.isEmpty, !betweenTurns(tab) { tab.background.commands = [] }
+    }
+
+    // ─── agy tabs: named from agy's own conversation titles (AgyTitles) ───
+
+    /// One pass over the agy tabs among `only` (every tab when nil): which conversation each has open and agy's
+    /// title for it, read off the main thread, applied here only where something changed. A tab running
+    /// another agent, or several (a debate), is left alone. `then` runs on the main thread once the results are
+    /// in, or at once when there's no tab to look at, so the timer's save sees fresh conversations.
+    func refreshAgyTitles(only: Set<Int>? = nil, then: (() -> Void)? = nil) {
+        var shells: [Int: pid_t] = [:]
+        for tab in tabById.values where only?.contains(tab.id) ?? true {
+            if agyEligible(tab), tab.shellPid > 0 { shells[tab.id] = tab.shellPid }
+        }
+        guard !shells.isEmpty else { then?(); return }
+        guard !agyScanning else { agyAgain = true; then?(); return }
+        agyScanning = true
+        let pids = Set(shells.values)
+        Task.detached(priority: .utility) {
+            let pass = AgyTitles.pass(shells: pids)  // nothing past the process walk unless an agy runs under one of them
+            await MainActor.run {
+                let app = AppModel.shared
+                app.agyScanning = false
+                app.applyAgy(pass, shells: shells)
+                then?()
+                if app.agyAgain { app.agyAgain = false; app.refreshAgyTitles() }
+            }
+        }
+    }
+
+    private func agyEligible(_ tab: TabModel) -> Bool {
+        tab.opts.guest == nil && (tab.agents.isEmpty || tab.agents == [.agy])
+    }
+
+    private func applyAgy(_ pass: AgyTitles.Pass, shells: [Int: pid_t]) {
+        if pass.dbRead, pass.dbError != agyDBError {   // a line when it starts or stops failing, not every 15 s
+            SessionLog.log(pass.dbError.map { "agy titles: can't read agy's conversation summaries, agy tabs keep their names: \($0)" }
+                           ?? "agy titles: agy's conversation summaries read again")
+            agyDBError = pass.dbError
+        }
+        let byShell = Dictionary(pass.found.map { ($0.parent, $0) }, uniquingKeysWith: { a, _ in a })
+        var moved = false
+        for (id, pid) in shells {   // a tab that closed, or started another agent, meanwhile is left alone
+            guard let tab = tabById[id], tab.shellPid == pid, agyEligible(tab) else { continue }
+            if let pick = byShell[pid]?.pick {
+                if tab.agyConversation != pick.id {
+                    tab.agyConversation = pick.id
+                    moved = true
+                    sync?.tabStateChanged(tab)
+                }
+                if let title = pick.title { tab.applyTitle(title) }
+            }
+            // agy's run state for the tab's conversation; with no agent left under a shell agy last hooked from,
+            // nothing of it runs (agy killed mid-turn sends no hook). No row, or can't tell: leave it be.
+            let gone = !pass.agentShells.contains(pid) && lastHook[id]?.agy == true
+            if let run = byShell[pid]?.pick.flatMap({ pass.rows[$0.id]?.run }) ?? (gone ? .gone : nil) {
+                applyAgyRun(run, to: tab)
+            }
+        }
+        if moved { saveSessionSoon() }
+    }
+
+    /// One read of agy's run state for a tab (AgyConversation.step): its sub-agent count; a pending finish
+    /// held while they run; the held finish released once agy is fully idle, as the last SubagentStop does
+    /// for Claude; and a working agy says is long over cleared quietly (no chime, attention or alert).
+    private func applyAgyRun(_ run: AgyConversation.Run, to tab: TabModel) {
+        let id = tab.id
+        let step = AgyConversation.step(run, .init(
+            mainDone: mainDone.contains(id), finishPending: pendingStop[id] != nil, held: agyHeld.contains(id),
+            working: tab.working || tab.status == .working, idleSeen: agyIdleSeen.contains(id),
+            quiet: lastHook[id].map { Date().timeIntervalSince($0.at) } ?? .infinity, lastHookAgy: lastHook[id]?.agy ?? false))
+        if step.idleSeen { agyIdleSeen.insert(id) } else { agyIdleSeen.remove(id) }
+        if step.subAgents > 0 { agyAgents[id] = step.subAgents } else { agyAgents.removeValue(forKey: id) }
+        if step.hold { pendingStop[id]?.cancel(); pendingStop.removeValue(forKey: id); agyHeld.insert(id) }
+        if step.finish { agyHeld.remove(id); scheduleStopFinish(id: id) }
+        if step.clearStale {
+            agyIdleSeen.remove(id)
+            if tab.working { tab.working = false }
+            if tab.status != .idle { tab.status = .idle }
+            if tab.workStatus == .working { tab.moveWorkStatus(.interrupted) }
+            tabStateChanged(tab)
+            SessionLog.log("agy tab \(id): showed working while agy says its conversation is idle; cleared quietly")
+        }
+        settleBackground(id)
+    }
+
+    /// agy's sub-agent state for a tab, wherever the hook counts are reset (a new turn, SessionEnd, close).
+    private func clearAgy(_ id: Int) {
+        agyAgents.removeValue(forKey: id); agyHeld.remove(id); agyIdleSeen.remove(id)
+    }
+
+    /// An agy hook came from this tab: look again once it has been quiet for a second (a new conversation's
+    /// title is written after its first reply, so this is when one shows up).
+    private func agyHookLanded(_ id: Int) {
+        agySoon[id]?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            self?.agySoon[id] = nil
+            self?.refreshAgyTitles(only: [id])
+        }
+        agySoon[id] = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: w)
     }
 
     // ─── Background commands: what a claude tab's Bash calls left running (BackgroundScan) ───
@@ -608,8 +917,9 @@ final class AppModel: ObservableObject {
     func markAttention(_ tab: TabModel, fromBell: Bool) {
         let wc = owner[tab.id]
         let isVisibleActive = tab.id == wc?.activeId && (wc?.window?.isKeyWindow ?? false) && NSApp.isActive
+            && !(wc?.showBoard ?? false) && !(wc?.showChief ?? false) && !UserDefaults.standard.bool(forKey: "tasksView")
         if fromBell && isVisibleActive { return } // a bell in the tab you're looking at is just a bell
-        if !isVisibleActive { tab.attention = true; tabStateChanged(tab) }
+        if !isVisibleActive { if !tab.attention { tab.attention = true }; tabStateChanged(tab) }
     }
 
     func bellRang(in tab: TabModel) {
@@ -619,10 +929,23 @@ final class AppModel: ObservableObject {
     }
 
     /// Any system sound by name (`defaults write <bundle id> chime Blow`), or
-    /// `none` to leave the sound to your own hooks.
-    func chime() {
-        let name = UserDefaults.standard.string(forKey: "chime") ?? "Glass"
-        guard name != "none" else { return }
+    /// `none` to leave the sound to your own hooks. Defaults to Ping for permission prompts, Glass on Stop.
+    /// The footer's alerts button once the hooks are in: silences the chime and nothing else (dots and
+    /// phone alerts go on). A sound picked with `defaults write … chime` comes back when it is unmuted.
+    static func muteChime(_ mute: Bool, in d: UserDefaults = .standard) {
+        if mute {
+            if let s = d.string(forKey: "chime"), s != "none" { d.set(s, forKey: "chimeBeforeMute") }
+            d.set("none", forKey: "chime")
+        } else {
+            if let s = d.string(forKey: "chimeBeforeMute") { d.set(s, forKey: "chime") } else { d.removeObject(forKey: "chime") }
+            d.removeObject(forKey: "chimeBeforeMute")
+        }
+    }
+
+    func chime(needsYou: Bool = false) {
+        let saved = UserDefaults.standard.string(forKey: "chime")
+        if saved == "none" { return }
+        let name = saved ?? (needsYou ? "Ping" : "Glass")
         NSSound(contentsOfFile: "/System/Library/Sounds/\(name).aiff", byReference: true)?.play()
     }
 
@@ -630,11 +953,16 @@ final class AppModel: ObservableObject {
     /// use Bash"), else the last paragraph of claude's reply at Stop, cut to 200 characters.
     private func publishAlert(id: Int, type: String, detail: String? = nil) {
         guard let tab = tabById[id] else { return }
-        let last = detail?.components(separatedBy: "\n\n").last(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        var gist = (last ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        if gist.count > 200 { gist = String(gist.prefix(199)) + "…" }
+        let gist = Self.gist(detail)
         let msg = gist.isEmpty ? (type == "Stop" ? "ready for input" : "needs attention") : gist
-        sync?.publishAlert(tabTitle: tab.title, message: "\(tab.title) — \(msg)")
+        sync?.publishAlert(tabTitle: tab.title, message: "\(tab.title) — \(msg)", tabId: id)
+    }
+
+    /// What a reply comes down to: its last paragraph on one line, cut to 200 characters.
+    static func gist(_ text: String?) -> String {
+        let last = text?.components(separatedBy: "\n\n").last(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        let g = (last ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return g.count > 200 ? String(g.prefix(199)) + "…" : g
     }
 
     func tabStateChanged(_ tab: TabModel) {
@@ -647,12 +975,21 @@ final class AppModel: ObservableObject {
     /// shell last set via OSC. Absent in files written before it existed.
     struct SavedTab: Codable { var title: String?; var cwd: String?; var cmd: String?; var active: Bool?; var fixed: Bool?
         var lastActive: Double?    // epoch seconds; restores active vs dormant across relaunches
-        var context: String?; var contextPinned: Bool? }
+        var context: String?; var contextPinned: Bool?
+        var status: String? }      // WorkStatus's rawValue; absent in older files (idle)
     struct SavedWindow: Codable { var bounds: Bounds?; var tabs: [SavedTab]
         struct Bounds: Codable { var x: Double; var y: Double; var width: Double; var height: Double } }
     struct SavedSession: Codable { var windows: [SavedWindow] }
 
     private var lastSaved: SavedSession?
+    // what SessionLog last said, so it writes a line when something changes rather than every 15 s
+    private var lastSaveAt: Date?
+    private var loggedTabs: String?
+    private var loggedStray: [pid_t] = []
+    private var loggedMiniAgents: [String] = []
+    private var loggedNothingToSave = false
+    private var writtenAt: Date?   // session.json's modification date right after this app last wrote it
+    private var quitSaved = false  // shutdown() has written the final snapshot; see saveSession
 
     private var sessionURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -666,11 +1003,17 @@ final class AppModel: ObservableObject {
     func saveSessionSoon() {
         debounceTimer?.invalidate()
         debounceTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: false) { _ in
-            Task { @MainActor in AppModel.shared.saveSession() }
+            Task { @MainActor in AppModel.shared.saveSession("change") }
         }
     }
 
-    func saveSession() {
+    /// `reason` only labels the SessionLog line: timer, change, quit, window closing.
+    func saveSession(_ reason: String = "timer") {
+        // The quit save is the last one. shutdown() then hangs up every tab, and the window closing
+        // right after would save those dead shells over it: no folder (restore skips the tab) and no
+        // claude running (the tab falls back to the command it was opened with, an old --resume).
+        // Since tabs got SIGHUP (6fe5fd4) that second save lost most tabs on every quit.
+        if quitSaved { SessionLog.log("\(reason): after the quit save, not written"); return }
         // one pass over the process table for every tab: this runs on the main thread on a timer
         let agents = TabModel.agentsByShell(Set(windows.flatMap(\.tabs).map(\.shellPid).filter { $0 > 0 }))
         let saved = windows.compactMap { wc -> SavedWindow? in
@@ -688,20 +1031,71 @@ final class AppModel: ObservableObject {
                 let live = t.currentCwd
                 let missing = (live == nil || live == NSHomeDirectory())
                     && (t.opts.cwd.map { !FileManager.default.fileExists(atPath: $0) } ?? false)
-                return SavedTab(title: t.title, cwd: missing ? t.opts.cwd : live, cmd: Self.restoreCommand(for: t, claudeRunning: agents[t.shellPid] == "claude"),
+                let cmd = Self.restoreCommand(for: t, running: agents[t.shellPid])
+                // a session resumes only from the folder it started in — under `claude --worktree` that is the worktree, not the shell's folder
+                let home = cmd?.hasPrefix("claude --resume ") == true
+                    ? t.sessionCwd.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } : nil
+                return SavedTab(title: t.title, cwd: missing ? t.opts.cwd : home ?? live, cmd: cmd,
                          active: t.id == wc.activeId, fixed: t.titleIsFixed,
                          lastActive: t.lastActivity?.timeIntervalSince1970,
-                         context: t.context, contextPinned: t.contextPinned ? true : nil)
+                         context: t.context, contextPinned: t.contextPinned ? true : nil,
+                         status: t.workStatus.rawValue)
             }
             return SavedWindow(bounds: .init(x: b.origin.x, y: b.origin.y, width: b.width, height: b.height), tabs: tabs)
         }
         if !saved.isEmpty { lastSaved = SavedSession(windows: saved) }
+        recordSave(reason, saving: !saved.isEmpty)
         guard let session = lastSaved else { return }
+        let fm = FileManager.default
+        if let writtenAt, let now = (try? fm.attributesOfItem(atPath: sessionURL.path))?[.modificationDate] as? Date, now != writtenAt {
+            SessionLog.log("session.json was rewritten by another process at \(SessionLog.time(now)) since this app last saved it")
+        }
         do {
-            try FileManager.default.createDirectory(at: sessionURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createDirectory(at: sessionURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
             try enc.encode(session).write(to: sessionURL, options: .atomic) // a kill mid-write must not leave half a file
-        } catch {}
+            writtenAt = (try? fm.attributesOfItem(atPath: sessionURL.path))?[.modificationDate] as? Date
+        } catch {
+            SessionLog.log("\(reason): writing session.json failed: \(error.localizedDescription)")
+        }
+        let tabs = session.windows.flatMap(\.tabs).map { SessionLog.describe(cwd: $0.cwd, cmd: $0.cmd) }.joined(separator: " · ")
+        if tabs != loggedTabs || reason == "quit" || reason == "window closing" {
+            SessionLog.log("\(reason): saved \(session.windows.flatMap(\.tabs).count) tabs: \(tabs)")
+            loggedTabs = tabs
+        }
+    }
+
+    /// The SessionLog lines about the save itself rather than what it wrote: a gap since the last save
+    /// (the 15 s timer stopped firing, or the Mac slept), a save with no tab to save (session.json then
+    /// keeps the last snapshot), and shells this app started that no tab or mini terminal owns.
+    private func recordSave(_ reason: String, saving: Bool) {
+        let now = Date()
+        if let lastSaveAt, now.timeIntervalSince(lastSaveAt) > 60 {
+            SessionLog.log("\(reason): no save for \(Int(now.timeIntervalSince(lastSaveAt)))s before this one")
+        }
+        lastSaveAt = now
+        if !saving, !loggedNothingToSave {
+            SessionLog.log("\(reason): no tab to save (\(windows.count) windows, \(windows.reduce(0) { $0 + $1.tabs.count }) tabs); session.json keeps the last snapshot")
+        }
+        loggedNothingToSave = !saving
+        let miniShells = minis.compactMap { $0.term.process?.shellPid }.filter { $0 > 0 }
+        let known = Set(windows.flatMap(\.tabs).map(\.shellPid) + miniShells)
+        let stray = SessionLog.untrackedShells(known: known)
+        if stray != loggedStray {
+            let agents = TabModel.agentsByShell(Set(stray))
+            SessionLog.log(stray.isEmpty ? "every shell has a tab again"
+                : "shells with no tab (missing from session.json): " + stray.map { pid in
+                    "\(pid) in \(TabModel.cwdOf(pid: pid) ?? "?") running \(agents[pid] ?? "nothing")" }.joined(separator: ", "))
+            loggedStray = stray
+        }
+        // mini terminals (⌘N) are never saved, so an agent running in one doesn't come back after a relaunch
+        let miniAgents = TabModel.agentsByShell(Set(miniShells))
+        let unsaved = miniShells.filter { miniAgents[$0] != nil }.map { "\(miniAgents[$0]!) in \(TabModel.cwdOf(pid: $0) ?? "?")" }.sorted()
+        if unsaved != loggedMiniAgents {
+            SessionLog.log(unsaved.isEmpty ? "no agent left in a mini terminal"
+                : "agents in mini terminals (never saved, won't come back on relaunch): " + unsaved.joined(separator: ", "))
+            loggedMiniAgents = unsaved
+        }
     }
 
     /// What to type into the restored shell so the tab comes back doing what it
@@ -709,25 +1103,55 @@ final class AppModel: ObservableObject {
     /// have told us its id; a Claude tab we only know is running (hooks off, or
     /// a session older than the hooks) continues the most recent one in its
     /// cwd; anything else keeps whatever it was opened with.
-    static func restoreCommand(for t: TabModel, claudeRunning: Bool) -> String? {
+    /// `running`: the agent found under the tab's shell (`TabModel.agentsByShell`), nil at a prompt.
+    static func restoreCommand(for t: TabModel, running: String?) -> String? {
+        // agy comes back in the conversation it has open (AgyTitles), not the folder's most recent one (`agy -c`)
+        if running == "agy", t.agents.isEmpty || t.agents == [.agy],
+           let cmd = AgyConversation.restoreCommand(conversation: t.agyConversation) {
+            return cmd
+        }
+        // another agent typed into a plain shell (agy, codex): the tab was opened with nothing to restore, so
+        // it came back as an empty shell. Save that agent's own resume while it runs.
+        if running != "claude", t.opts.restoreCmd == nil, let agent = running.flatMap(Agent.init(rawValue:)) {
+            return agent.restoreCommand
+        }
         // claude's own session only while claude is what the tab runs (or a plain shell someone started it in);
         // another agent or a debate restores with its own command, which switching agents keeps in opts
-        guard claudeRunning, t.agents.isEmpty || t.agents == [.claude] else { return t.opts.restoreCmd }
-        if let sid = t.sessionId { return "claude --resume \(sid)" }
+        guard running == "claude", t.agents.isEmpty || t.agents == [.claude] else { return t.opts.restoreCmd }
+        if let sid = t.sessionId {
+            return ClaudeAccounts.resumeCommand(sessionId: sid, filesDir: t.transcriptPath)
+        }
         return t.opts.restoreCmd ?? "claude -c"
     }
 
     private func restoreSession() {
+        // keep what the last run left behind: this launch's first save replaces session.json within seconds
+        let fm = FileManager.default
+        let prev = sessionURL.deletingLastPathComponent().appendingPathComponent("session.prev.json")
+        if fm.fileExists(atPath: sessionURL.path) {
+            try? fm.removeItem(at: prev)
+            try? fm.copyItem(at: sessionURL, to: prev)
+        }
         var session: SavedSession?
+        var from: URL?
         // only the main app inherits the Electron session; a second Knife starts from its own
         for url in Instance.isSecondary ? [sessionURL] : [sessionURL, legacySessionURL] {
             if let data = try? Data(contentsOf: url) {
                 // the Electron file may be {windows:[…]} or legacy {tabs:[…]}
-                if let s = try? JSONDecoder().decode(SavedSession.self, from: data), !s.windows.isEmpty { session = s; break }
+                if let s = try? JSONDecoder().decode(SavedSession.self, from: data), !s.windows.isEmpty { session = s; from = url; break }
                 if let one = try? JSONDecoder().decode(SavedWindow.self, from: data), !one.tabs.isEmpty {
-                    session = SavedSession(windows: [one]); break
+                    session = SavedSession(windows: [one]); from = url; break
                 }
             }
+        }
+        if let session, let from {
+            let written = (try? fm.attributesOfItem(atPath: from.path))?[.modificationDate] as? Date
+            let tabs = session.windows.flatMap(\.tabs)
+            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+            SessionLog.log("launch (\(version)): restoring \(tabs.count) tabs from \(from.path) (written \(SessionLog.time(written))): "
+                + tabs.map { SessionLog.describe(cwd: $0.cwd, cmd: $0.cmd) }.joined(separator: " · "))
+        } else {
+            SessionLog.log("launch: no saved session to restore")
         }
         guard let session, !session.windows.isEmpty else { newWindow(); return }
         // single-window app: every saved window's tabs land in the one window
@@ -750,7 +1174,8 @@ final class AppModel: ObservableObject {
                                                context: t.context, contextPinned: t.contextPinned ?? false,
                                                restoreCmd: t.cmd,
                                                deferCmd: TabTier.defersRestore(cmd: t.cmd, lastActivity: lastActivity),
-                                               lastActivity: lastActivity),
+                                               lastActivity: lastActivity,
+                                               workStatus: WorkStatus(saved: t.status)),
                                     activateIt: false)
                 if t.active == true, activeTabId == nil { activeTabId = tab.id }
             }

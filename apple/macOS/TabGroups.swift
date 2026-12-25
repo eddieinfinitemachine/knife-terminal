@@ -60,14 +60,22 @@ enum TabTier: String, CaseIterable {
     /// it would run is an agent session. Resuming every tab at launch kept a claude (and its MCP
     /// servers) alive per tab, used or not. Anything else (a dev server, `man ls`) runs as before.
     static func defersRestore(cmd: String?, lastActivity: Date?, now: Date = Date()) -> Bool {
-        guard let first = cmd?.split(separator: " ").first, ["claude", "codex", "agy"].contains(first) else { return false }
+        guard let words = cmd?.split(separator: " ").map(String.init), let first = words.first else { return false }
+        let isAgent = ["claude", "clauto", "codex", "agy", "agy-nyc"].contains(first)
+            || (first.hasPrefix("CLAUDE_CONFIG_DIR=") && words.dropFirst().first == "claude")
+            || (first == "env" && words.contains("claude"))
+            || (first == "python3" && words.contains(where: { $0.hasSuffix("/clauto.py") }))
+        guard isAgent else { return false }
         return of(urgency: .none, ready: false, lastActivity: lastActivity, now: now) == .dormant
     }
 
-    /// "claude --resume <id>" → the id, so a tab that hasn't started its agent still answers for its chat.
+    /// "claude --resume <id>" (including CLAUDE_CONFIG_DIR= / env -u / clauto prefixes) → the id.
     static func resumedSession(in cmd: String?) -> String? {
         let words = cmd?.split(separator: " ").map(String.init) ?? []
-        guard words.first == "claude", let i = words.firstIndex(of: "--resume"), i + 1 < words.count,
+        let isClaude = words.first == "claude" || words.first == "clauto"
+            || (words.first?.hasPrefix("CLAUDE_CONFIG_DIR=") == true && words.dropFirst().first == "claude")
+            || (words.first == "env" && words.contains("claude"))
+        guard isClaude, let i = words.firstIndex(of: "--resume"), i + 1 < words.count,
               words[i + 1].range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil else { return nil }
         return words[i + 1]
     }

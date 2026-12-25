@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftTerm
 import KnifeKit
 
@@ -12,6 +13,7 @@ struct TabOptions {
     var restoreCmd: String?
     var deferCmd = false      // restored dormant: cmd waits until the tab is opened (TabTier.defersRestore)
     var lastActivity: Date?   // restored from the session file, or now for a tab opened to work in
+    var workStatus = WorkStatus.idle // restored from the session file (WorkStatus(saved:))
     var guest: String?       // a session shared with us (collaborative mode): mirrored tab id, no local process
     var machine: String?     // set on a guest that is one of our own other Macs' sessions: which Mac runs it
 }
@@ -37,9 +39,54 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     var contextPinned = false    // the user wrote the context: terminal titles no longer replace it
     var titleIsFixed: Bool { opts.title != nil || renamed }
     var displayTitle: String { context.map { "\(title) | \($0)" } ?? title }
-    @Published var working = false
+    @Published var working = false {
+        didSet {
+            guard working != oldValue else { return }
+            workingSince = working ? Date() : nil
+            if !working { activity = nil; idleSince = Date() }
+        }
+    }
+    var idleSince: Date?       // when its last turn ended
+    @Published var remoteNote: String? // a guest tab's local echo: what was typed and hasn't come back from the host yet (Collab.note)
+    var needsYou = false       // a permission prompt is up (its Notification), until the next hook event
+    var workingSince: Date?    // when this turn began, for elapsed time
+    var lastPrompt: String?    // what the turn was asked (UserPromptSubmit)
+    var activity: String?      // the tool it is running now (PreToolUse): "Bash · make mac"
+
+    /// A copy of this Claude session in a tab of its own: the same context, a new session id.
+    var fork: TabOptions? {
+        guard agents == [.claude], opts.guest == nil, let sid = sessionId else { return nil }
+        return TabOptions(cwd: sessionCwd ?? currentCwd ?? opts.cwd, cmd: "claude --resume \(sid) --fork-session",
+                          title: opts.title, restoreCmd: "claude -c", lastActivity: Date())
+    }
+
+    static func shortAge(_ since: Date) -> String {
+        let s = max(0, Int(-since.timeIntervalSinceNow))
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return "\(s / 60)m" }
+        if s < 86400 { return "\(s / 3600)h" }
+        return "\(s / 86400)d"
+    }
+
+    var statusText: String? {
+        if limited { return "limit" }
+        if needsYou || askPending { return "needs you" }
+        if working { return "working" + (workingSince.map { " " + Self.shortAge($0) } ?? "") }
+        return idleSince.map { (attention ? "done " : "") + Self.shortAge($0) }
+    }
     @Published var attention = false
     @Published var status: TabStatus = .idle
+    /// The sidebar's written status. Hooks move it (`moveWorkStatus`) and the user picks it; a
+    /// pick holds until the next hook moves it. Separate from `status`, which drives the dot and groups.
+    @Published private(set) var workStatus = WorkStatus.idle
+
+    /// Every hook can land here (each tool call): publish only a change, and save it.
+    func moveWorkStatus(_ event: WorkStatus.Event) {
+        let next = workStatus.after(event)
+        guard next != workStatus else { return }
+        workStatus = next
+        AppModel.shared.saveSessionSoon()
+    }
     /// Last hook event, keystroke, or open; orders the sidebar's groups. Deliberately not
     /// @Published: it moves on every keystroke, which mustn't redraw the sidebar.
     var lastActivity: Date?
@@ -64,16 +111,26 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
                               tier: .of(urgency: urgency, ready: status == .ready, lastActivity: lastActivity))
     }
     /// Looked at: "waiting for you" goes — on the Mac running it too, when this mirrors a session there.
-    func seen() { attention = false; Collab.shared.seen(self) }
+    func seen() { if attention { attention = false }; Collab.shared.seen(self) }
     /// The agent running here: its "<model> · <effort>" as of the latest turn, and whether it is
     /// Codex. nil in a plain shell. Kept by the footer's model button while the tab is active.
     @Published var agent: (label: String?, codex: Bool)?
-    var limited = false        // the turn ended on a usage limit (StopFailure rate_limit)
+    var limited = false {      // the turn ended on a usage limit (StopFailure rate_limit)
+        didSet { if limited { armResume() } else { disarmResume() } }
+    }
     var sessionId: String?     // claude's session, from its hooks — restore resumes exactly this one
+    var sessionCwd: String?    // where that session started (SessionStart) — its worktree, under `claude --worktree`; resume runs there
+    /// agy's conversation in this tab, from the presence lock agy holds (AgyTitles) or the command it was restored
+    /// with — restore resumes exactly this one. Kept when a later look finds nothing; not @Published.
+    var agyConversation: String?
+    private var perfWatch: AnyCancellable?   // Perf.tabChanges, only with perfLog on
     var transcriptPath: String? // the agent's live transcript, from its hooks — the chat view reads exactly this one
     var lastReply: String?     // claude's last message at Stop, for the push
     @Published var agents: [Agent] = [] // what this tab runs: one CLI, a debate's list, or none (plain shell)
     @Published var mode: TeamMode = .auto // with two or more agents: decide per prompt, always debate, or always work together
+    @Published var showRawTerminal = false // for multi-agent tabs: native MultiAgentPane by default, toggleable to raw PTY
+    var isMultiAgent: Bool { agents.count > 1 }
+    var debateDir: String? { Agent.debateDir(opts.cmd ?? opts.restoreCmd) }
     var used: Set<Agent> = []           // agents this tab has run, so switching back resumes instead of starting over
     let stamp = Int(Date().timeIntervalSince1970) // names this tab's debate history
     var cols = 80
@@ -119,8 +176,55 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     /// (~/.local/share/claude/versions/2.1.270) still says what it is. agy keeps its name
     /// (~/.local/bin/agy, checked against 1.5.15).
     nonisolated static func agentsByShell(_ shells: Set<pid_t>) -> [pid_t: String] {
-        var out: [pid_t: String] = [:]
+        agentProcessesByShell(shells).mapValues(\.agent)
+    }
+
+    /// agentsByShell with the agent's own pid: the first agent found under each shell (including
+    /// 2–3 hops deep when `claude` runs inside the `clauto` personal account router).
+    nonisolated static func agentProcessesByShell(_ shells: Set<pid_t>) -> [pid_t: (agent: String, pid: pid_t)] {
+        var out: [pid_t: (agent: String, pid: pid_t)] = [:]
         guard !shells.isEmpty else { return out }
+        let cap = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+        guard cap > 0 else { return out }
+        var pids = [pid_t](repeating: 0, count: Int(cap) / MemoryLayout<pid_t>.size + 64)
+        let got = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard got > 0 else { return out }
+        var ppidOf: [pid_t: pid_t] = [:]
+        var infos: [(pid: pid_t, parent: pid_t, info: proc_bsdshortinfo)] = []
+        let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+        for pid in pids.prefix(Int(got) / MemoryLayout<pid_t>.size) where pid > 0 {
+            var info = proc_bsdshortinfo()
+            guard proc_pidinfo(pid, Int32(PROC_PIDT_SHORTBSDINFO), 0, &info, size) == size else { continue }
+            let parent = pid_t(info.pbsi_ppid)
+            ppidOf[pid] = parent
+            infos.append((pid, parent, info))
+        }
+        func owningShell(_ parent: pid_t) -> pid_t? {
+            if shells.contains(parent) { return parent }
+            if let gp = ppidOf[parent] {
+                if shells.contains(gp) { return gp }
+                if let ggp = ppidOf[gp], shells.contains(ggp) { return ggp }
+            }
+            return nil
+        }
+        var buf = [CChar](repeating: 0, count: 4096)
+        for item in infos {
+            guard let sh = owningShell(item.parent), out[sh] == nil else { continue }
+            let path = proc_pidpath(item.pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
+            let name = (path as NSString).lastPathComponent
+            if name == "claude" || path.contains("/claude/") { out[sh] = ("claude", item.pid) }
+            else if name == "codex" || path.contains("/codex/") { out[sh] = ("codex", item.pid) }
+            else if name == "agy" || comm(item.info) == "agy" { out[sh] = ("agy", item.pid) }
+        }
+        return out
+    }
+
+    /// Every claude / codex / agy process whose parent passes `parentIn`, in one pass over the process table.
+    /// `parentIn` is asked before the process's path is read, so a narrow filter keeps the pass cheap.
+    /// agy also by the name it was started under: after agy updates itself, one that was already running runs
+    /// a binary renamed to ~/.local/bin/agy.<n>.old and then removed, so it has no path at all (seen with 1.5.23).
+    nonisolated static func agentProcesses(parentIn: (pid_t) -> Bool) -> [(pid: pid_t, parent: pid_t, agent: String)] {
+        var out: [(pid: pid_t, parent: pid_t, agent: String)] = []
         let cap = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
         guard cap > 0 else { return out }
         var pids = [pid_t](repeating: 0, count: Int(cap) / MemoryLayout<pid_t>.size + 64)
@@ -131,16 +235,22 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
             let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
             guard proc_pidinfo(pid, Int32(PROC_PIDT_SHORTBSDINFO), 0, &info, size) == size else { continue }
             let parent = pid_t(info.pbsi_ppid)
-            guard shells.contains(parent), out[parent] == nil else { continue }
+            guard parentIn(parent) else { continue }
             var buf = [CChar](repeating: 0, count: 4096)
-            guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { continue }
-            let path = String(cString: buf)
+            let path = proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
             let name = (path as NSString).lastPathComponent
-            if name == "claude" || path.contains("/claude/") { out[parent] = "claude" }
-            else if name == "codex" || path.contains("/codex/") { out[parent] = "codex" }
-            else if name == "agy" { out[parent] = "agy" }
+            if name == "claude" || path.contains("/claude/") { out.append((pid, parent, "claude")) }
+            else if name == "codex" || path.contains("/codex/") { out.append((pid, parent, "codex")) }
+            else if name == "agy" || comm(info) == "agy" { out.append((pid, parent, "agy")) }
         }
         return out
+    }
+
+    private nonisolated static func comm(_ info: proc_bsdshortinfo) -> String {
+        var c = info.pbsi_comm
+        return withUnsafeBytes(of: &c) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
     }
 
     /// Current working directory of the shell, for session restore + context files.
@@ -192,11 +302,14 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         self.view = KnifeTermView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         super.init()
         lastActivity = opts.lastActivity
+        workStatus = opts.workStatus
         agents = Agent.detect(opts.restoreCmd ?? opts.cmd)
+        agyConversation = AgyConversation.conversation(inCommand: opts.restoreCmd ?? opts.cmd)
         used = Set(agents)
         let launch = opts.cmd.map { Agent.launcherBody($0) ?? $0 }
         if let m = launch?.firstMatch(of: #/KNIFE_MODE=([a-z]+)/#), let was = TeamMode(rawValue: String(m.1)) { mode = was }
         view.processDelegate = self
+        if Perf.on { perfWatch = objectWillChange.sink { _ in Perf.tabChanges &+= 1 } }
         AppModel.shared.theme.style(terminal: view)
 
         var env = Self.shellEnvironment()
@@ -230,17 +343,24 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         // sends no Stop hook, so those clear it.
         view.onUserInput = { [weak self] in
             guard let self else { return }
+            let wasDormant = self.groupMember.tier == .dormant
             self.lastActivity = Date()
             self.limited = false
             if self.askIdle != nil { self.armAsk() } // a key while a question is up restarts its idle clock
-            if self.status != .working { self.status = .idle }
-            if self.attention { self.attention = false; AppModel.shared.tabStateChanged(self) }
+            if self.status != .working, self.status != .idle { self.status = .idle } // per keystroke: publish only a change
+            if self.attention {
+                self.attention = false
+                AppModel.shared.tabStateChanged(self)
+            } else if wasDormant {
+                AppModel.shared.tabStateChanged(self)
+            }
         }
         view.onInterrupt = { [weak self] in
             self?.limited = false
             guard let self, self.working || self.status == .working else { return }
             self.working = false
             self.status = .idle
+            self.moveWorkStatus(.interrupted)
             AppModel.shared.tabStateChanged(self)
         }
         view.onBell = { [weak self] in
@@ -305,6 +425,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         deferredCmd = nil // a dormant tab's agent, not started yet, is replaced rather than started 0.6 s from now
         let src = TranscriptReader.source(for: self, cwd: currentCwd ?? opts.cwd)
         agents = set; used.formUnion(set)
+        if set.count > 1 { showRawTerminal = false }
         opts.cmd = command; opts.restoreCmd = restore
         view.keepScrollback = true // the incoming agent's startup clear must not wipe the tab
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in self?.view.keepScrollback = false }
@@ -348,9 +469,19 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
             tries += 1
             if atPrompt || tries > 25 {
                 if !atPrompt, pg > 0 { kill(-pg, SIGKILL) }
-                // mouse / focus reporting and a hidden cursor — what an agent can leave on. Nothing that moves the
-                // cursor or clears (no margin reset, no screen switch): the scrollback must survive.
-                view.getTerminal().feed(text: "\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1004l\u{1b}[?25h")
+                // Restore sane PTY termios: killing a raw-mode TUI (agy, claude, codex, knife-input)
+                // leaves -opost and -isig set (zsh zle only restores icanon/echo), which causes
+                // staircase newlines and dead Ctrl-C for every command launched next.
+                var t = termios()
+                if tcgetattr(fd, &t) == 0 {
+                    t.c_iflag = (t.c_iflag | tcflag_t(ICRNL)) & ~tcflag_t(INLCR | IGNCR)
+                    t.c_oflag |= tcflag_t(OPOST | ONLCR)
+                    t.c_lflag |= tcflag_t(ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN)
+                    _ = tcsetattr(fd, TCSANOW, &t)
+                }
+                // mouse / focus / bracketed-paste reporting and a hidden cursor — what an agent can leave on.
+                // Nothing that moves the cursor or clears (no margin reset, no screen switch): the scrollback must survive.
+                view.getTerminal().feed(text: "\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1004l\u{1b}[?2004l\u{1b}[?25h")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: done) // let the shell draw its prompt first
             } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: poll) }
         }
@@ -409,22 +540,55 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     }
     private var agentFreeAt = Date.distantPast
 
+    // ─── Resume at reset: a turn that ended on the usage limit picks up by itself once the limit
+    // lifts — "continue" typed a minute after the time Claude Code's limit line names ("… resets
+    // 11pm (America/New_York)"). A key in the tab or a new turn clears `limited` and calls it off;
+    // the footer's `limit:` button turns the whole thing off. Wall-clock deadline: a Mac asleep at
+    // the reset resumes when it wakes.
+    private var resumeTimer: DispatchWorkItem?
+    @Published var resumeAt: Date? // when "continue" goes in; the footer shows it
+    static var resumeAtReset: Bool { UserDefaults.standard.object(forKey: "resumeAtReset") as? Bool ?? true }
+
+    private func armResume() {
+        disarmResume()
+        guard opts.guest == nil, Self.resumeAtReset else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2)) // the limit line lands in the transcript about when the hook fires
+            let src = TranscriptReader.source(for: self, cwd: currentCwd ?? opts.cwd)
+            let last = await Task.detached { TranscriptReader.chat(src)?.msgs.last { $0.kind == .assistant }?.text }.value
+            guard limited, resumeTimer == nil, let reset = last.flatMap({ UsageLimit.resetDate(in: $0) }) else { return }
+            let at = reset.addingTimeInterval(60)
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, self.limited, Self.resumeAtReset else { return }
+                self.resumeTimer = nil; self.resumeAt = nil
+                if ScreenPrompt.parse(self.view.plainScreen()) == nil { self.view.typeLine("continue") }
+            }
+            resumeTimer = w; resumeAt = at
+            DispatchQueue.main.asyncAfter(wallDeadline: .now() + max(0, at.timeIntervalSinceNow), execute: w)
+        }
+    }
+    private func disarmResume() {
+        resumeTimer?.cancel(); resumeTimer = nil
+        if resumeAt != nil { resumeAt = nil }
+    }
+
     // ─── Question auto-continue: an AskUserQuestion nobody touches for `questionTimeout` seconds
     // (default 300; `defaults write com.cwandt.knifeterminal questionTimeout -float 0` turns it off)
     // takes its first option — the recommended one — like Claude Code's own idle timeout, which
     // never runs under Remote Control. Only a picker whose options end in "Chat about this" is
     // answered, so permission prompts are never touched.
     private var askIdle: DispatchWorkItem?
-    private var askPending = false
+    var askPending = false
     @Published var askDeadline: Date? // when the pending question auto-picks; the footer counts down to it
     static var questionTimeout: TimeInterval { UserDefaults.standard.object(forKey: "questionTimeout") as? Double ?? 300 }
 
     func askStarted() { askPending = true; armAsk() }
-    func askEnded() { askPending = false; askIdle?.cancel(); askIdle = nil; askDeadline = nil }
+    /// Every hook that isn't a Notification lands here (each tool call): publish only a change.
+    func askEnded() { askPending = false; askIdle?.cancel(); askIdle = nil; if askDeadline != nil { askDeadline = nil } }
 
     private func armAsk() {
-        askIdle?.cancel(); askDeadline = nil
-        guard askPending, Self.questionTimeout > 0 else { return }
+        askIdle?.cancel()
+        guard askPending, Self.questionTimeout > 0 else { if askDeadline != nil { askDeadline = nil }; return }
         let w = DispatchWorkItem { [weak self] in self?.askIdle = nil; self?.askDeadline = nil; self?.autoAnswer(ticks: 6, last: nil) }
         askIdle = w
         askDeadline = Date(timeIntervalSinceNow: Self.questionTimeout)
@@ -435,6 +599,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     /// review screen follows a second later, where 1 picks or submits again. ponytail: a
     /// multi-select question shows the same title after the toggle, so the loop stops there.
     private func autoAnswer(ticks: Int, last: String?) {
+        guard !ChiefClient.shared.shouldSuppressAutoAnswer(tabId: id) else { return }
         guard askPending, ticks > 0, let p = ScreenPrompt.parse(view.plainScreen()),
               p.options.last?.hasPrefix("Chat about this") == true || p.options.first == "Submit answers", // the review screen
               p.title != last else { return }
@@ -453,18 +618,24 @@ extension TabModel: LocalProcessTerminalViewDelegate {
     }
 
     nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !title.isEmpty else { return }
-            if self.titleIsFixed {
-                guard !self.contextPinned, let c = Self.contextLine(from: title, name: self.title, cwd: self.opts.cwd),
-                      c != self.context else { return }
-                self.context = c
-            } else {
-                self.title = title
-            }
-            AppModel.shared.tabStateChanged(self)
-            AppModel.shared.saveSessionSoon()
+        DispatchQueue.main.async { [weak self] in self?.applyTitle(title) }
+    }
+
+    /// A title from what runs in the tab: a terminal title (Claude Code's running summary) or agy's conversation
+    /// title (AgyTitles). A fixed name (project tab, renamed) keeps it and takes it as its context line, unless
+    /// the user wrote that; otherwise it becomes the name. Nothing is published when nothing changes.
+    func applyTitle(_ title: String) {
+        guard !title.isEmpty else { return }
+        if titleIsFixed {
+            guard !contextPinned, let c = Self.contextLine(from: title, name: self.title, cwd: opts.cwd),
+                  c != context else { return }
+            context = c
+        } else {
+            guard title != self.title else { return }
+            self.title = title
         }
+        AppModel.shared.tabStateChanged(self)
+        AppModel.shared.saveSessionSoon()
     }
 
     /// Claude Code titles the terminal with a short summary of the conversation ("✳ Fix the

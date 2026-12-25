@@ -21,7 +21,8 @@ public enum AgentHook {
     /// `payload` as the socket handler reads it. Claude and Codex payloads pass through unchanged. An agy
     /// payload is mapped onto Claude's names: PreInvocation (every model call; the first one of a turn is
     /// the nearest thing agy has to a prompt submit) → UserPromptSubmit; PreToolUse / PostToolUse keep
-    /// theirs, with `tool_name`; Stop stays Stop, or StopFailure when the loop ended on an error.
+    /// theirs, with `tool_name`; Stop stays Stop, or StopFailure when the loop ended on an error. A Stop keeps
+    /// agy's `fullyIdle` as `fully_idle` (absent when agy leaves it out): false means sub-agents still run.
     /// agy's transcriptPath and conversationId are left out on purpose: the chat view reads only
     /// Claude's and Codex's transcript formats, and a session id would be resumed with `claude --resume`.
     /// nil: an agy event Knife has no use for.
@@ -41,6 +42,7 @@ public enum AgentHook {
                 if let err = payload["error"] as? String, !err.isEmpty { out["error"] = err }
             } else {
                 out["hook_event_name"] = "Stop"
+                if let idle = payload["fullyIdle"] as? Bool { out["fully_idle"] = idle }
             }
         default:
             return nil

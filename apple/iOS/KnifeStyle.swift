@@ -82,6 +82,14 @@ struct KnifePalette: Sendable {
     let dangerFill: Color
     let codeText: Color
     let inlineCodeBg: Color
+    // Mac Zach sidebar tokens (status dots + solid ink active bar)
+    let dotNeedsInput: Color
+    let dotWorking: Color
+    let dotIdle: Color
+    let dotDormant: Color
+    let inkBar: Color
+    let inkBarText: Color
+    let sectionRule: Color
 
     static func resolve(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> KnifePalette {
         let hi = contrast == .increased
@@ -90,7 +98,7 @@ struct KnifePalette: Sendable {
             // to eliminate OLED halation while keeping >11:1 contrast (APCA Lc ~89).
             let accent = hex(0xB2B9F4)
             let attention = hex(0xF0A46C)
-            let working = hex(0x84B3EB)
+            let working = hex(0x2F7BFF)
             let success = hex(0x7AD696)
             let danger = hex(0xF27B82)
             return KnifePalette(
@@ -108,20 +116,27 @@ struct KnifePalette: Sendable {
                 attention: attention,
                 attentionFill: attention.opacity(hi ? 0.22 : 0.14),
                 working: working,
-                workingFill: working.opacity(hi ? 0.22 : 0.14),
+                workingFill: working.opacity(hi ? 0.24 : 0.16),
                 success: success,
                 successFill: success.opacity(hi ? 0.22 : 0.14),
                 danger: danger,
                 dangerFill: danger.opacity(hi ? 0.22 : 0.14),
                 codeText: hex(0xA8D89E),
-                inlineCodeBg: Color.white.opacity(hi ? 0.14 : 0.08)
+                inlineCodeBg: Color.white.opacity(hi ? 0.14 : 0.08),
+                dotNeedsInput: hex(0x00FF57),
+                dotWorking: hex(0x2F7BFF),
+                dotIdle: hex(0x8E95A2),
+                dotDormant: hex(0x787F8D),
+                inkBar: hex(0xE3E3E4),
+                inkBarText: hex(0x1B1D22),
+                sectionRule: hex(0xE3E3E4).opacity(hi ? 0.9 : 0.72)
             )
         } else {
             // Tomorrow light paper (#FFFFFF) with AA-checked accent (#2F5D99, 6.5:1)
             // and deepened amber attention (#B34B00, 5.4:1 — fixes old #F5871F 2.6:1 AA failure).
             let accent = hex(0x2F5D99)
             let attention = hex(0xB34B00)
-            let working = hex(0x2A64AB)
+            let working = hex(0x1E63D5)
             let success = hex(0x1E7242)
             let danger = hex(0xC02627)
             return KnifePalette(
@@ -139,13 +154,20 @@ struct KnifePalette: Sendable {
                 attention: attention,
                 attentionFill: attention.opacity(hi ? 0.18 : 0.10),
                 working: working,
-                workingFill: working.opacity(hi ? 0.18 : 0.10),
+                workingFill: working.opacity(hi ? 0.18 : 0.11),
                 success: success,
                 successFill: success.opacity(hi ? 0.18 : 0.11),
                 danger: danger,
                 dangerFill: danger.opacity(hi ? 0.18 : 0.10),
                 codeText: hex(0x235B35),
-                inlineCodeBg: hex(0x1D2026).opacity(hi ? 0.10 : 0.06)
+                inlineCodeBg: hex(0x1D2026).opacity(hi ? 0.10 : 0.06),
+                dotNeedsInput: hex(0x12A146),
+                dotWorking: hex(0x1E63D5),
+                dotIdle: hex(0x888F9C),
+                dotDormant: hex(0x888F9C),
+                inkBar: hex(0x111111),
+                inkBarText: hex(0xFFFFFF),
+                sectionRule: hex(0x111111).opacity(hi ? 0.9 : 0.78)
             )
         }
     }

@@ -21,6 +21,7 @@ private struct SessionDetailContent: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.verticalSizeClass) private var vSize
     private var palette: KnifePalette { .resolve(scheme, contrast: contrast) }
 
     @State private var showUsage = false
@@ -35,6 +36,7 @@ private struct SessionDetailContent: View {
 
     @AppStorage("knife.mirrorSize") private var mirrorSize: Double = 13
     @AppStorage("knife.mirrorLayout") private var mirrorLayoutRaw: String = TerminalLayoutMode.readable.rawValue
+    @AppStorage("chatZen") private var zen = false
 
     private var mirrorLayout: TerminalLayoutMode {
         get { TerminalLayoutMode(rawValue: mirrorLayoutRaw) ?? .readable }
@@ -42,7 +44,9 @@ private struct SessionDetailContent: View {
     }
 
     private var tab: MirroredTab? { store.tabs.first { $0.id == tabRecordName } }
-    private var messages: [ChatMessage] { tab.flatMap { ChatTranscript.decode($0.chat) } ?? [] }
+    private var allMessages: [ChatMessage] {
+        ChatTranscript.merged(known: uiState.held, tail: tab.flatMap { ChatTranscript.decode($0.chat) } ?? [])
+    }
 
     private func pendingEchoes(_ tab: MirroredTab, _ msgs: [ChatMessage], terminal: Bool) -> [SentEcho] {
         let live = uiState.echoes.filter { $0.sent.timeIntervalSinceNow > -30 }
@@ -84,7 +88,9 @@ private struct SessionDetailContent: View {
     }
 
     var body: some View {
-        let msgs = messages
+        let all = allMessages
+        let hasEarlier = all.first?.id == ChatTranscript.earlierId
+        let msgs = hasEarlier ? Array(all.dropFirst()) : all
         let hasChat = !msgs.isEmpty
         let showingTerminal = uiState.showTerminal || !hasChat
         let latestAssistant = msgs.last(where: { $0.kind == .assistant && $0.ask == nil })?.text
@@ -94,22 +100,31 @@ private struct SessionDetailContent: View {
                 if showingTerminal {
                     terminalView(tab, msgs)
                 } else {
-                    chatView(tab, msgs)
+                    chatView(tab, msgs, earlier: hasEarlier && tab.share == nil)
                 }
             } else {
                 closedSessionView
             }
         }
         .background(palette.canvas.ignoresSafeArea())
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let tab, hSize == .regular && vSize == .compact {
+                duoLandscapeHeader(for: tab)
+            }
+        }
         .navigationTitle(tab.map(\.title) ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
         .duoPrefersToolbarItems()
         .onAppear {
+            uiState.held = allMessages
             if let tab { store.markSeen(tab) }
             if DemoData.enabled {
                 if DemoData.showTerminal { uiState.showTerminal = true }
                 if DemoData.showUsage { showUsage = true }
             }
+        }
+        .onChange(of: tab?.chat) { _, _ in
+            uiState.held = allMessages
         }
         .onChange(of: tab?.attention ?? false) { _, waiting in
             if waiting, let tab { store.markSeen(tab) }
@@ -190,6 +205,12 @@ private struct SessionDetailContent: View {
                     Label(showFind ? "Hide Find" : "Find in Session", systemImage: "magnifyingglass")
                 }
 
+                if hasChat && !showingTerminal {
+                    Button { zen.toggle() } label: {
+                        Label(zen ? "Zen Mode: On" : "Zen Mode", systemImage: zen ? "leaf.fill" : "leaf")
+                    }
+                }
+
                 if showingTerminal && hasChat {
                     displayOptionsMenu
                 }
@@ -232,7 +253,13 @@ private struct SessionDetailContent: View {
                         Label(showFind ? "Hide Find" : "Find in Session", systemImage: "magnifyingglass")
                     }
 
-                    if showingTerminal && hasChat {
+                    if hasChat && !showingTerminal {
+                    Button { zen.toggle() } label: {
+                        Label(zen ? "Zen Mode: On" : "Zen Mode", systemImage: zen ? "leaf.fill" : "leaf")
+                    }
+                }
+
+                if showingTerminal && hasChat {
                         displayOptionsMenu
                     }
 
@@ -278,27 +305,70 @@ private struct SessionDetailContent: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
-    private func titleHeader(for tab: MirroredTab) -> some View {
-        let folder = tab.cwd.map { ($0 as NSString).lastPathComponent }
-        return VStack(spacing: 1) {
-            HStack(spacing: 5) {
+    private func duoLandscapeHeader(for tab: MirroredTab) -> some View {
+        let repo = SessionGrouping.repoInfo(for: tab, projects: store.projects)
+        let title = SessionGrouping.rowTitle(for: tab, groupName: repo.name)
+        let subtitle = repo.name == "shell" ? nil : repo.name
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
                 if tab.attention {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.attention)
+                    Circle()
+                        .fill(palette.dotNeedsInput)
+                        .frame(width: 8, height: 8)
+                } else if tab.working {
+                    KnifePulseDot(color: palette.dotWorking, size: 7, pulsing: true)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    if let subtitle {
+                        Text(subtitle.uppercased())
+                            .font(ui(11, bold: false, relativeTo: .caption2))
+                            .tracking(0.8)
+                            .foregroundStyle(palette.inkTertiary)
+                            .lineLimit(1)
+                    }
+                    Text(title)
+                        .font(ui(16, bold: true, relativeTo: .headline))
+                        .foregroundStyle(palette.inkStrong)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(palette.canvas)
+
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(titleAccessibilityLabel(title: title, folder: subtitle, tab: tab))
+    }
+
+    private func titleHeader(for tab: MirroredTab) -> some View {
+        let repo = SessionGrouping.repoInfo(for: tab, projects: store.projects)
+        let title = SessionGrouping.rowTitle(for: tab, groupName: repo.name)
+        let subtitle = repo.name == "shell" ? nil : repo.name
+        return VStack(spacing: 1) {
+            HStack(spacing: 6) {
+                if tab.attention {
+                    Circle()
+                        .fill(palette.dotNeedsInput)
+                        .frame(width: 8, height: 8)
                         .accessibilityLabel("Needs input")
                 } else if tab.working {
-                    KnifePulseDot(color: palette.working, size: 7, pulsing: true)
+                    KnifePulseDot(color: palette.dotWorking, size: 7, pulsing: true)
                         .accessibilityLabel("Working")
                 }
-                Text(tab.title)
+                Text(title)
                     .font(ui(15, bold: true, relativeTo: .headline))
                     .foregroundStyle(palette.inkStrong)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            if let folder, !folder.isEmpty {
-                Text(folder)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
                     .font(ui(11, relativeTo: .caption2))
                     .foregroundStyle(palette.inkSecondary)
                     .lineLimit(1)
@@ -306,11 +376,11 @@ private struct SessionDetailContent: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(titleAccessibilityLabel(tab: tab, folder: folder))
+        .accessibilityLabel(titleAccessibilityLabel(title: title, folder: subtitle, tab: tab))
     }
 
-    private func titleAccessibilityLabel(tab: MirroredTab, folder: String?) -> String {
-        var parts = [tab.title]
+    private func titleAccessibilityLabel(title: String, folder: String?, tab: MirroredTab) -> String {
+        var parts = [title]
         if let folder, !folder.isEmpty { parts.append("in \(folder)") }
         if tab.attention { parts.append("needs input") }
         else if tab.working { parts.append("working") }
@@ -332,10 +402,12 @@ private struct SessionDetailContent: View {
 
     // ─── Chat View (Rich Markdown + Tool Ledger + Smart Scroll Anchoring + Find) ───
 
-    private func chatView(_ tab: MirroredTab, _ msgs: [ChatMessage]) -> some View {
+    private func chatView(_ tab: MirroredTab, _ msgs: [ChatMessage], earlier: Bool) -> some View {
         let echoes = pendingEchoes(tab, msgs, terminal: false)
-        let activeTool = tab.working ? msgs.last.flatMap { $0.kind == .tool ? $0 : nil } : nil
-        let timelineMsgs = activeTool != nil ? Array(msgs.dropLast()) : msgs
+        let zenActive = zen && !showFind
+        let visibleMsgs = zenActive ? ChatTranscript.zen(msgs, working: tab.working) : msgs
+        let activeTool = (tab.working && !zenActive) ? visibleMsgs.last.flatMap { $0.kind == .tool ? $0 : nil } : nil
+        let timelineMsgs = activeTool != nil ? Array(visibleMsgs.dropLast()) : visibleMsgs
         let items = ChatTimelineBuilder.build(messages: timelineMsgs, echoes: echoes)
         let activeAskId = liveAskId(in: msgs)
         let prompt = activeAskId == nil ? screenPrompt(tab) : nil
@@ -350,6 +422,22 @@ private struct SessionDetailContent: View {
                     VStack(alignment: .leading, spacing: 16) {
                         if store.offline || store.pendingInputCount > 0 {
                             inlineConnectionStrip
+                        }
+
+                        if earlier {
+                            let asking = uiState.askedEarlier.map { $0.timeIntervalSinceNow > -10 } ?? false
+                            Button {
+                                uiState.askedEarlier = Date()
+                                store.askEarlier(tab)
+                            } label: {
+                                Text(asking ? "Asking your Mac…" : "Load Earlier Messages")
+                                    .font(ui(13, bold: true, relativeTo: .footnote))
+                                    .foregroundStyle(palette.accent)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(asking)
                         }
 
                         ForEach(items) { item in
@@ -372,14 +460,14 @@ private struct SessionDetailContent: View {
                             let key = promptKey(prompt)
                             PermissionPromptCard(
                                 prompt: prompt,
-                                answered: uiState.answeredPrompts.contains(key),
+                                answered: uiState.isPromptAnswered(key, stamp: tab.updatedAt),
                                 palette: palette,
                                 onPick: { idx in
-                                    uiState.answeredPrompts.insert(key)
+                                    uiState.markPromptAnswered(key, stamp: tab.updatedAt)
                                     store.send("\(idx + 1)", to: tab)
                                 },
                                 onMultiSubmit: {
-                                    uiState.answeredPrompts.insert(key)
+                                    uiState.markPromptAnswered(key, stamp: tab.updatedAt)
                                     store.send(ScreenPrompt.multiSelectSubmit, to: tab)
                                 }
                             )
@@ -417,6 +505,11 @@ private struct SessionDetailContent: View {
                     DispatchQueue.main.async {
                         restoreChatAnchor(proxy: proxy)
                     }
+                }
+                .onChange(of: items.first?.id ?? "") { was, _ in
+                    // Earlier messages arrived above: keep the reader anchored where they were
+                    uiState.askedEarlier = nil
+                    if !was.isEmpty { DispatchQueue.main.async { proxy.scrollTo(was, anchor: .top) } }
                 }
                 .onChange(of: items.last?.id ?? "") { _, _ in
                     if activeHitID == nil { handleIncomingOutput(proxy: proxy) }
@@ -760,14 +853,14 @@ private struct SessionDetailContent: View {
                         }
                         PermissionPromptCard(
                             prompt: prompt,
-                            answered: uiState.answeredPrompts.contains(key),
+                            answered: uiState.isPromptAnswered(key, stamp: tab.updatedAt),
                             palette: palette,
                             onPick: { idx in
-                                uiState.answeredPrompts.insert(key)
+                                uiState.markPromptAnswered(key, stamp: tab.updatedAt)
                                 store.send("\(idx + 1)", to: tab)
                             },
                             onMultiSubmit: {
-                                uiState.answeredPrompts.insert(key)
+                                uiState.markPromptAnswered(key, stamp: tab.updatedAt)
                                 store.send(ScreenPrompt.multiSelectSubmit, to: tab)
                             }
                         )
@@ -1044,6 +1137,19 @@ private struct ComposerBar: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
+        } else if let model, !model.isEmpty {
+            HStack {
+                Text(model)
+                    .font(mono(12, relativeTo: .caption))
+                    .foregroundStyle(palette.inkTertiary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(palette.surface))
+                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
         }
     }
 
@@ -1066,12 +1172,11 @@ private struct ComposerBar: View {
                     focused: $compose.focused,
                     placeholder: dictating ? "Listening…" : (chat ? "Message" : "Type message or command"),
                     maxLines: chat ? 5 : 4,
+                    inset: UIEdgeInsets(top: 9, left: 12, bottom: 9, right: 4),
                     prose: chat,
                     onImage: attach,
                     onReturn: submit
                 )
-                .padding(.leading, 12)
-                .padding(.vertical, 9)
 
                 Button {
                     toggleDictation()
@@ -1268,6 +1373,7 @@ struct ComposeField: UIViewRepresentable {
     var focused: Binding<Bool> = .constant(false)
     let placeholder: String
     var maxLines = 5
+    var inset = UIEdgeInsets.zero // padding inside the text view, so taps on it still open the keyboard (Duo fix)
     var prose = false
     var onImage: ((UIImage) -> Void)? = nil
     let onReturn: () -> Void
@@ -1281,7 +1387,7 @@ struct ComposeField: UIViewRepresentable {
         tv.adjustsFontForContentSizeCategory = true
         tv.font = uiKitFont(prose ? 16 : 14, bold: false, mono: !prose, textStyle: prose ? .body : .callout)
         tv.textColor = .label
-        tv.textContainerInset = .zero
+        tv.textContainerInset = inset
         tv.textContainer.lineFragmentPadding = 0
         tv.returnKeyType = .send
         applyInputTraits(to: tv)
@@ -1291,9 +1397,10 @@ struct ComposeField: UIViewRepresentable {
         hint.adjustsFontForContentSizeCategory = true
         hint.textColor = .placeholderText
         hint.sizeToFit()
+        hint.frame.origin = CGPoint(x: inset.left, y: inset.top)
         tv.addSubview(hint)
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
-        hold.minimumPressDuration = 0.3
+        hold.minimumPressDuration = 0.5
         hold.delegate = context.coordinator
         tv.addGestureRecognizer(hold)
         return tv
@@ -1334,7 +1441,8 @@ struct ComposeField: UIViewRepresentable {
         guard let w = proposal.width, w > 0, w.isFinite else { return nil }
         let line = tv.font?.lineHeight ?? 20
         let h = tv.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: w, height: min(max(h, line), ceil(line * CGFloat(maxLines))))
+        let pad = inset.top + inset.bottom
+        return CGSize(width: w, height: min(max(h, line + pad), ceil(line * CGFloat(maxLines)) + pad))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -1355,7 +1463,7 @@ struct ComposeField: UIViewRepresentable {
                     tv.text = last
                     self.textViewDidChange(tv)
                 }
-                guard on else { return }
+                guard on else { tv.becomeFirstResponder(); return } // no mic (or asking for it): a hold is a tap
                 holdingDictation = true
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 hint.text = "Listening…"; hint.sizeToFit()
