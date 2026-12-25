@@ -14,6 +14,7 @@ import KnifeKit
 //   Knife Terminal --qa usage <out.png> [--live] [--width N] [--dark|--light] [--scale S]
 //   Knife Terminal --qa recap <transcript.jsonl>
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
+//   Knife Terminal --qa chief-bridge   (a phone, two Macs and two stand-in Chiefs, in memory: no iCloud, no daemon)
 
 @MainActor
 enum QAModes {
@@ -29,14 +30,25 @@ enum QAModes {
         case "usage"?: exit(usage(Array(rest.dropFirst())))
         case "recap"?: exit(recap(Array(rest.dropFirst())))
         case "agy-titles"?: exit(AgyTitles.qa())
+        case "chief-bridge"?: exit(chiefBridge())
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa agy-titles")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa agy-titles\n       --qa chief-bridge")
             exit(2)
         }
     }
 
     private static func value(_ flag: String, in args: [String]) -> String? {
         args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    }
+
+    // ─── chief-bridge ───
+
+    private static func chiefBridge() -> Int32 {
+        final class Box: @unchecked Sendable { var ok = false }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        Task.detached { box.ok = await ChiefRehearsal.run { print($0) }; done.signal() }
+        done.wait()
+        return box.ok ? 0 : 1
     }
 
     // ─── chief ───
