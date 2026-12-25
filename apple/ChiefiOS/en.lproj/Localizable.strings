@@ -1,0 +1,4 @@
+/* CloudKit alert push: %1$@ is the thread's title */
+"CHIEF_ALERT_TITLE" = "%1$@";
+/* CloudKit alert push: %1$@ is what happened, in one line */
+"CHIEF_ALERT_BODY" = "%1$@";
