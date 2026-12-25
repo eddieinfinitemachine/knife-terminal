@@ -2,9 +2,11 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { pickClaudeConfigDir } from "../adapters/headless.js";
 import { buildClaudeEnv } from "../config.js";
 import type { ChiefStore } from "../db/store.js";
 import type { ChiefConfig, DecisionKind, GoalRecord, ManagedThread, RuntimeKind } from "../types.js";
+import { planFromAnswer, planFromWords, planPrompt, rankProjects, type JobPlan, type ManifestEntry } from "./jobPlanner.js";
 import type { BrainTriageProposal } from "./policy.js";
 
 const execFileAsync = promisify(execFile);
@@ -134,21 +136,6 @@ export class CliBrainRunner implements BrainRunner {
     return dir;
   }
 
-  private async pickClaudeAccountDir(): Promise<string | null> {
-    const clautoBin = path.join(this.config.homeDir, ".local", "bin", "clauto");
-    if (!fs.existsSync(clautoBin)) return null;
-    try {
-      const { stdout } = await this.execCmd(clautoBin, ["pick", "--json"], {
-        env: { ...process.env, PATH: this.config.augmentedPath },
-        timeout: 4000,
-      });
-      const parsed = JSON.parse(stdout) as { config_dir?: string | null };
-      return parsed.config_dir ?? null;
-    } catch {
-      return null;
-    }
-  }
-
   async runJson(opts: {
     runtime: RuntimeKind;
     prompt: string;
@@ -189,7 +176,7 @@ export class CliBrainRunner implements BrainRunner {
     }
 
     // Claude via clauto pick --json (never piping through clauto stdout wrapper!)
-    const pickedDir = await this.pickClaudeAccountDir();
+    const pickedDir = await pickClaudeConfigDir(this.config, this.execCmd);
     const claudeEnv = buildClaudeEnv(pickedDir, this.config.augmentedPath);
     const { stdout } = await this.execCmd(
       "claude",
@@ -205,6 +192,7 @@ export class ChiefBrain {
   private readonly store: ChiefStore;
   private readonly runner: BrainRunner;
   private readonly nowFn: () => number;
+  private readonly recentPlans = new Map<string, JobPlan>();
 
   constructor(deps: ChiefBrainDeps) {
     this.config = deps.config;
@@ -252,15 +240,16 @@ export class ChiefBrain {
     primary: RuntimeKind,
     fallback: RuntimeKind,
     prompt: string,
-    cwd?: string
+    cwd?: string,
+    timeoutMs?: number
   ): Promise<{ raw: string; usedRuntime: RuntimeKind } | null> {
     if (!this.consumeHourlyBudget()) return null;
     try {
-      const raw = await this.runner.runJson({ runtime: primary, prompt, cwd });
+      const raw = await this.runner.runJson({ runtime: primary, prompt, cwd, timeoutMs });
       return { raw, usedRuntime: primary };
     } catch {
       try {
-        const raw = await this.runner.runJson({ runtime: fallback, prompt, cwd });
+        const raw = await this.runner.runJson({ runtime: fallback, prompt, cwd, timeoutMs });
         return { raw, usedRuntime: fallback };
       } catch {
         return null;
@@ -320,6 +309,25 @@ export class ChiefBrain {
         : "product_call";
 
     return { decision, reply, confidence, reason, escalationKind };
+  }
+
+  /**
+   * Sorts a phone request: what kind of job, which project, which agent. Claude goes first here because he is
+   * waiting on the other end. Without a model it falls back to the words themselves.
+   */
+  async planJob(input: { text: string; context: string; entries: ManifestEntry[] }): Promise<JobPlan> {
+    const key = `${input.text}\n${input.context}`;
+    const cached = this.recentPlans.get(key);
+    if (cached) return cached;
+    const candidates = rankProjects(input.text, input.entries, this.nowFn());
+    const res = await this.runWithFallback("claude", "agy", planPrompt(input.text, input.context, candidates), undefined, 30_000);
+    const obj = res ? extractFirstJsonObject(res.raw) : null;
+    if (!obj) return planFromWords(input.text, candidates);
+    const plan = planFromAnswer(obj, input.text, candidates);
+    // The phone previews a request and then submits it: one model call serves both
+    if (this.recentPlans.size >= 20) this.recentPlans.clear();
+    this.recentPlans.set(key, plan);
+    return plan;
   }
 
   /**

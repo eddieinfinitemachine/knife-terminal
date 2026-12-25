@@ -21,6 +21,8 @@ interface ClaudeSessionFile {
   cwd?: string;
   startedAt?: number;
   kind?: string;
+  /** "cli" for a session someone opened; "sdk-cli" for `claude -p`. */
+  entrypoint?: string;
   status?: string;
   name?: string;
 }
@@ -36,6 +38,9 @@ interface ClaudeAgentJson {
   status?: string;
   state?: string;
 }
+
+/** Usage polls and one-line helpers last seconds; anything older is a real background run worth showing. */
+const HELPER_VISIBLE_AFTER_MS = 60_000;
 
 function isPidAlive(pid: number | undefined): boolean {
   if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
@@ -244,7 +249,10 @@ export class ClaudeAdapter implements RuntimeAdapter {
 
     // 2. Standalone & background Claude sessions across all configured accounts
     for (const { account, sessions, agents } of standaloneByAccount) {
-      const byId = new Map<string, { cwd?: string; name?: string; status?: string; startedAt?: number; alive: boolean }>();
+      const byId = new Map<
+        string,
+        { cwd?: string; name?: string; status?: string; startedAt?: number; alive: boolean; helper?: boolean }
+      >();
       for (const s of sessions) {
         if (!s.sessionId || seenSessionIds.has(s.sessionId)) continue;
         byId.set(s.sessionId, {
@@ -253,17 +261,22 @@ export class ClaudeAdapter implements RuntimeAdapter {
           status: s.status,
           startedAt: s.startedAt,
           alive: true,
+          helper: s.entrypoint?.startsWith("sdk-") ?? false,
         });
       }
       for (const a of agents) {
         if (!a.sessionId || seenSessionIds.has(a.sessionId)) continue;
         const prev = byId.get(a.sessionId);
+        // The agents list is cached for seconds, so it still names sessions that have already exited
+        if (!prev && a.pid && a.kind !== "background" && !isPidAlive(a.pid)) continue;
         byId.set(a.sessionId, {
           cwd: a.cwd ?? prev?.cwd,
           name: a.name ?? prev?.name,
           status: a.status ?? a.state ?? prev?.status,
           startedAt: a.startedAt ?? prev?.startedAt,
           alive: prev?.alive || isPidAlive(a.pid) || a.kind === "background",
+          // No session file yet means it only just started: not counted until it says what it is
+          helper: prev ? prev.helper : a.kind !== "background",
         });
       }
 
@@ -276,6 +289,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
         ) {
           continue;
         }
+        if (info.helper && ctx.now - (info.startedAt ?? ctx.now) < HELPER_VISIBLE_AFTER_MS) continue;
         results.push({
           nodeId: this.nodeId,
           runtime: "claude",
@@ -288,6 +302,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
           title: info.name || (info.cwd ? path.basename(info.cwd) : sid.slice(0, 8)),
           state: mapStandaloneState(info.status),
           hasActiveWriter: info.alive,
+          isHelper: info.helper ?? false,
           lastSummary: info.name ? `${account.label} · ${info.name}` : account.label,
           updatedAt: info.startedAt ?? ctx.now,
         });

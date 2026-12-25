@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { RuntimeActionExecutor } from "../adapters/actions.js";
 import type { RuntimeAdapter } from "../adapters/adapter.js";
-import type { ChiefStore } from "../db/store.js";
+import { parseMode } from "../config.js";
+import { isInside, type ChiefStore } from "../db/store.js";
 import type { KnifeClient } from "../ipc/knifeClient.js";
 import type {
   AutonomyPref,
@@ -15,13 +17,14 @@ import type {
   OperatingMode,
   RuntimeKind,
 } from "../types.js";
-import { ChiefBrain } from "./brain.js";
+import { ChiefBrain, slugifyBranch } from "./brain.js";
 import {
   allocateGoalWorktree,
   detectCheckoutCollisions,
   removeCleanWorktree,
   resolveRepoCheckout,
 } from "./gitGuard.js";
+import { JobService, type JobServiceDeps } from "./jobs.js";
 import { evaluateDeterministicPolicy, isFocusProtected, validateBrainProposal } from "./policy.js";
 import {
   buildCombinedPrBody,
@@ -51,10 +54,16 @@ export interface OrchestratorDeps {
   spawnMaxPolls?: number;
   /** Enable/disable automatic brain triage & goal dispatch (defaults true when brain is provided) */
   enableBrain?: boolean;
+  /** Overrides for the phone-job service in tests */
+  jobs?: Partial<Pick<JobServiceDeps, "cli" | "pollMs" | "waitMs">>;
 }
 
 const PROMPT_READY_PATTERN = /(❯|>\s*$|claude>|codex>|agy>|ask anything|type a message)/im;
 const TRUST_PROMPT_PATTERN = /(trust\s+this\s+folder|do\s+you\s+trust\s+the\s+files|yes,\s*proceed)/i;
+
+function isSameRepo(a: string, b: string | null): boolean {
+  return b !== null && isInside(a, b);
+}
 
 export class ChiefOrchestrator {
   private readonly config: ChiefConfig;
@@ -68,6 +77,7 @@ export class ChiefOrchestrator {
   private readonly spawnPollMs: number;
   private readonly spawnMaxPolls: number;
   private readonly enableBrain: boolean;
+  readonly jobs: JobService;
 
   private timer: NodeJS.Timeout | null = null;
   private tickInFlight = false;
@@ -89,17 +99,38 @@ export class ChiefOrchestrator {
     this.spawnPollMs = deps.spawnPollMs ?? 1000;
     this.spawnMaxPolls = deps.spawnMaxPolls ?? 30;
     this.enableBrain = deps.enableBrain ?? true;
+    this.jobs = new JobService({
+      config: this.config,
+      store: this.store,
+      brain: this.brain,
+      nowFn: deps.nowFn,
+      ...deps.jobs,
+      host: {
+        mode: () => this.mode(),
+        otherWorkers: () => this.countWorkers((g) => !this.jobs.isPhoneJob(g)),
+        dispatchCode: (goal) => this.dispatchGoal(goal),
+        continueCode: (goal, text) => this.continueCode(goal, text),
+        prepareHeadlessCode: (goal) => this.prepareHeadlessCode(goal),
+        verify: (goal) => this.verifyHeadless(goal),
+        resolveDecision: (id, resolution, replyText) =>
+          this.handleRpc("decision.resolve", { decisionId: id, resolution, replyText }),
+        pressEnter: async (thread) => (await this.actions.sendToThread(thread, { kind: "key", value: "enter" })).ok,
+        closeWorker: (goal) => this.closeWorker(goal),
+        changed: () => this.onSnapshot?.(this.getSnapshot()),
+      },
+    });
   }
 
   start(): void {
     if (this.timer) return;
-    void this.tick();
+    void this.jobs.start().then(() => this.tick());
     this.timer = setInterval(() => {
       void this.tick();
     }, this.config.pollIntervalMs);
   }
 
   stop(): void {
+    this.jobs.stop();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -112,6 +143,33 @@ export class ChiefOrchestrator {
       return;
     }
     void this.tick();
+  }
+
+  private mode(): OperatingMode {
+    return this.store.getMode(this.config.defaultMode);
+  }
+
+  /** How the audit log records an action taken now: `jobs` acts as live on what it acts on. */
+  private actingMode(): "shadow" | "live" {
+    return this.mode() === "shadow" ? "shadow" : "live";
+  }
+
+  /**
+   * The mode that applies to one thread. In `jobs`, only a worker sitting in the worktree Chief made for its goal
+   * is acted on; everything else is watched exactly as in `shadow`.
+   */
+  effectiveMode(mode: OperatingMode, thread: Pick<ManagedThread, "goalId" | "repoPath">): "shadow" | "live" {
+    if (mode !== "jobs") return mode;
+    if (!thread.goalId || !thread.repoPath) return "shadow";
+    const lease = this.store.getWorktreeLeaseByGoal(thread.goalId);
+    return lease && isInside(thread.repoPath, lease.worktreePath) ? "live" : "shadow";
+  }
+
+  private countWorkers(include: (goal: GoalRecord | null) => boolean): number {
+    return this.store
+      .listThreads()
+      .filter((t) => t.spawnedByChief && t.state !== "done" && t.state !== "idle")
+      .filter((t) => include(t.goalId ? this.store.getGoal(t.goalId) : null)).length;
   }
 
   getSnapshot(): ChiefSnapshot {
@@ -167,7 +225,7 @@ export class ChiefOrchestrator {
     this.tickInFlight = true;
     try {
       const now = this.nowFn();
-      const mode = this.store.getMode(this.config.defaultMode);
+      const mode = this.mode();
 
       // 1. Poll Knife tabs & focus state
       const { connected, tabs } = await this.knife.listTabs();
@@ -251,7 +309,7 @@ export class ChiefOrchestrator {
           now,
         });
         if (obs.knifeTabId !== null) {
-          this.store.linkGoalToObservedTab(obs.knifeTabId, id, now);
+          this.store.linkGoalToObservedTab(obs.knifeTabId, id, now, obs.repoPath);
         }
         upsertedThreads.push(saved);
       }
@@ -296,7 +354,7 @@ export class ChiefOrchestrator {
             }
             const overlapKey = `${proj.projectKey}:${warn.file}:${sibling.id}:${target.id}:overlap_notice`;
             const notice = `Heads up from Chief: sibling thread "${sibling.title}" (${sibling.gitBranch ?? sibling.runtime}) is also editing ${warn.file}. Keep interfaces backward-compatible and avoid unrelated changes there so chief/integrate merges cleanly.`;
-            if (mode === "shadow") {
+            if (this.effectiveMode(mode, target) === "shadow") {
               if (!this.store.hasShadowLoggedAction(overlapKey)) {
                 this.store.recordAudit({
                   mode: "shadow",
@@ -323,58 +381,64 @@ export class ChiefOrchestrator {
         }
       }
 
-      // 4. Git checkout collision guard
-      const collisions = detectCheckoutCollisions(currentThreads, (cwd) =>
-        resolveRepoCheckout(cwd, this.config.augmentedPath)
+      // 4. Git checkout collision guard: one alert per checkout, kept current, closed when the overlap ends
+      const collisions = detectCheckoutCollisions(
+        currentThreads.filter((t) => !observedById.get(t.id)?.isHelper),
+        (cwd) => resolveRepoCheckout(cwd, this.config.augmentedPath)
       );
       const collidingIds = new Set<string>();
       for (const col of collisions) {
-        for (const paused of col.pausedThreads) {
-          collidingIds.add(paused.id);
-          const others = col.threads
-            .filter((x) => x.id !== paused.id)
-            .map((x) => `${x.runtime}:${x.title}`)
-            .join(", ");
-          this.store.createDecision({
+        for (const t of col.pausedThreads) collidingIds.add(t.id);
+        const paused = col.pausedThreads[0];
+        const names = col.threads.map((t) => `${t.runtime} "${t.title}"`).join(", ");
+        const decision = this.store.upsertCollision({
+          checkoutPath: col.checkoutPath,
+          threadId: paused.id,
+          goalId: col.threads.find((t) => t.goalId !== null)?.goalId ?? null,
+          title: `Checkout collision in ${path.basename(col.checkoutPath)}`,
+          detail: `${col.threads.length} active sessions share checkout ${col.checkoutPath}: ${names}. Autopilot is paused on the newer ones to prevent file overwrites.`,
+          tabId: col.pausedThreads.find((t) => t.knifeTabId !== null)?.knifeTabId ?? null,
+          now,
+        });
+        const key = `${decision?.id}:collision_pause`;
+        if (decision && !this.store.hasShadowLoggedAction(key) && !this.store.hasAppliedAction(key)) {
+          const acting = this.effectiveMode(mode, paused);
+          this.store.recordAudit({
+            mode: acting,
+            actionKey: key,
             threadId: paused.id,
             goalId: paused.goalId,
-            kind: "collision",
-            title: `Checkout collision in ${col.checkoutPath.split("/").pop()}`,
-            detail: `Active thread "${paused.title}" shares checkout ${col.checkoutPath} with ${others}. Autopilot paused on the newer thread to prevent file overwrites.`,
-            proposedAction: "Move one thread to an isolated git worktree or pause one session",
-            actionJson:
-              paused.knifeTabId !== null
-                ? { type: "focus_tab", tabId: paused.knifeTabId }
-                : undefined,
-            provenance: "system_guard",
-            now,
+            action: "collision_pause",
+            reason: `Shared git checkout ${col.checkoutPath}: ${names}`,
+            outcome: acting === "shadow" ? "shadow_logged" : "applied",
+            ts: now,
           });
-          const key = `${paused.id}:${col.checkoutPath}:collision_pause`;
-          if (!this.store.hasShadowLoggedAction(key) && !this.store.hasAppliedAction(key)) {
-            this.store.recordAudit({
-              mode,
-              actionKey: key,
-              threadId: paused.id,
-              goalId: paused.goalId,
-              action: "collision_pause",
-              reason: `Shares git checkout ${col.checkoutPath} with ${others}`,
-              outcome: mode === "shadow" ? "shadow_logged" : "applied",
-              ts: now,
-            });
-          }
         }
       }
+      this.store.expireCollisionsExcept(new Set(collisions.map((c) => c.checkoutPath)), now);
 
       // 5. Evaluate deterministic policy + selective stateless brain per thread
       for (const thread of currentThreads) {
         if (collidingIds.has(thread.id)) continue;
         const obs = observedById.get(thread.id);
-        if (!obs) continue;
+        if (!obs || obs.isHelper) continue;
         const goal = thread.goalId ? this.store.getGoal(thread.goalId) : null;
+        const threadMode = this.effectiveMode(mode, thread);
+
+        if (this.jobs.isPhoneJob(goal)) {
+          // Shadow mode, or a session left behind by an earlier target
+          if (threadMode === "shadow") continue;
+          const next = this.jobs.watch(goal, thread);
+          if (next === "leave") continue;
+          if (next === "verify") {
+            await this.runGoalVerification(goal, thread, "live", now);
+            continue;
+          }
+        }
 
         // If a running Goal's worker reached `done`, trigger Verification Gate + Cross-Model Critic
         if (goal && goal.status === "running" && thread.state === "done" && !this.goalsInFlight.has(goal.id)) {
-          await this.runGoalVerification(goal, thread, mode, now);
+          await this.runGoalVerification(goal, thread, threadMode, now);
           continue;
         }
 
@@ -390,13 +454,16 @@ export class ChiefOrchestrator {
           goal
         );
 
-        await this.applyPolicyEvaluation(mode, thread, obs, goal, evaluation, now);
+        await this.applyPolicyEvaluation(threadMode, thread, obs, goal, evaluation, now);
       }
 
-      // 6. Phase 3 Goal Scheduler: dispatch queued goals in `live` mode under concurrency cap
-      if (mode === "live" && connected) {
+      if (connected) await this.checkMissingWorkers(currentThreads);
+
+      // 6. Phase 3 Goal Scheduler: dispatch queued goals (never in `shadow`) under concurrency cap
+      if (mode !== "shadow" && connected) {
         await this.scheduleQueuedGoals(now);
       }
+      await this.jobs.pump();
 
       const snap = this.getSnapshot();
       this.onSnapshot?.(snap);
@@ -411,7 +478,7 @@ export class ChiefOrchestrator {
   }
 
   private async applyPolicyEvaluation(
-    mode: OperatingMode,
+    mode: "shadow" | "live",
     thread: ManagedThread,
     obs: ObservedThread,
     goal: GoalRecord | null,
@@ -512,7 +579,7 @@ export class ChiefOrchestrator {
   }
 
   private escalateDecision(
-    mode: OperatingMode,
+    mode: "shadow" | "live",
     thread: ManagedThread,
     obs: ObservedThread,
     evaluation: ReturnType<typeof evaluateDeterministicPolicy>,
@@ -609,16 +676,13 @@ export class ChiefOrchestrator {
   // ─── Phase 3: Goal Scheduler, Spawn Readiness, Verification Gate & Cross-Model Critic ───
 
   private async scheduleQueuedGoals(now: number): Promise<void> {
-    const allThreads = this.store.listThreads();
-    const activeSpawned = allThreads.filter(
-      (t) => t.spawnedByChief && t.state !== "done" && t.state !== "idle"
-    ).length;
-    let availableSlots = Math.max(0, this.config.maxConcurrentSpawned - activeSpawned);
+    const busy = this.countWorkers((g) => !this.jobs.isPhoneJob(g)) + this.jobs.running();
+    let availableSlots = Math.max(0, this.config.maxConcurrentSpawned - busy);
     if (availableSlots <= 0) return;
 
     const queued = this.store
       .listGoals(30)
-      .filter((g) => g.status === "queued" && !this.goalsInFlight.has(g.id))
+      .filter((g) => g.status === "queued" && !this.jobs.isPhoneJob(g) && !this.goalsInFlight.has(g.id))
       .reverse(); // FIFO
 
     for (const goal of queued) {
@@ -669,6 +733,8 @@ export class ChiefOrchestrator {
         worktreesDir: this.config.worktreesDir,
         augmentedPath: this.config.augmentedPath,
       });
+      const phone = this.jobs.isPhoneJob(goal);
+      if (phone) this.jobs.prepareWorktree(goal, leaseInfo.worktreePath);
 
       const tabId = await this.knife.openAgent({
         runtime: plan.runtime,
@@ -733,9 +799,11 @@ export class ChiefOrchestrator {
       );
 
       // Deliver Goal brief only after `tab read` readiness polling confirms prompt is ready
-      const delivered = await this.waitForPromptAndDeliverBrief(tabId, plan.brief);
+      const delivered = phone
+        ? await this.deliverToPhoneWorker(goal, tabId, this.jobs.codeBrief(goal, plan.brief))
+        : await this.waitForPromptAndDeliverBrief(tabId, plan.brief);
       this.store.recordAudit({
-        mode: this.store.getMode(this.config.defaultMode),
+        mode: this.actingMode(),
         threadId: provisionalId,
         goalId: goal.id,
         action: "spawn",
@@ -746,6 +814,7 @@ export class ChiefOrchestrator {
         outcome: delivered ? "applied" : "failed",
         ts: this.nowFn(),
       });
+      if (phone && !delivered) await this.closeWorker(goal);
       return delivered;
     } catch (err: unknown) {
       this.store.updateGoal(
@@ -762,13 +831,128 @@ export class ChiefOrchestrator {
     }
   }
 
-  private async waitForPromptAndDeliverBrief(tabId: number, brief: string): Promise<boolean> {
+  /** Types to a phone job's worker only once its safety hook has reported in; without it nothing is typed. */
+  private async deliverToPhoneWorker(goal: GoalRecord, tabId: number, text: string): Promise<boolean> {
+    const ok = await this.waitForPromptAndDeliverBrief(tabId, text, () => {
+      if (!this.jobs.gateIsReady(goal.id)) return false;
+      this.jobs.markDelivered(goal.id);
+      return true;
+    });
+    return ok;
+  }
+
+  /** The tab a goal's worker sits in, checked against its worktree because Knife reuses tab numbers. */
+  private async workerTab(goal: GoalRecord): Promise<number | null> {
+    const thread = this.store.getThreadByGoal(goal.id);
+    const lease = this.store.getWorktreeLeaseByGoal(goal.id);
+    if (!thread || thread.knifeTabId === null || !lease) return null;
+    const { tabs } = await this.knife.listTabs();
+    const tab = tabs.find((t) => t.id === thread.knifeTabId);
+    return tab?.cwd && isInside(tab.cwd, lease.worktreePath) ? tab.id : null;
+  }
+
+  private async closeWorker(goal: GoalRecord): Promise<void> {
+    const tabId = await this.workerTab(goal);
+    if (tabId === null) return;
+    await this.knife.keyTab(tabId, "esc");
+    await this.knife.closeTab(tabId);
+  }
+
+  private async continueCode(goal: GoalRecord, text: string): Promise<boolean> {
+    const lease = this.store.getWorktreeLeaseByGoal(goal.id);
+    if (!lease || !fs.existsSync(lease.worktreePath)) return this.dispatchGoal(goal);
+    this.store.updateWorktreeLeaseStatus(lease.id, "active", this.nowFn());
+    const open = await this.workerTab(goal);
+    if (open !== null) return this.knife.typeTab(open, text);
+
+    const thread = this.store.getThreadByGoal(goal.id);
+    this.jobs.prepareWorktree(goal, lease.worktreePath);
+    const tabId = await this.knife.openAgent({
+      runtime: "claude",
+      dir: lease.worktreePath,
+      resumeId: goal.sessionId ?? undefined,
+      claudeConfigDir: thread?.claudeConfigDir ?? null,
+      activate: false,
+    });
+    if (tabId === null) return false;
+    this.store.registerSpawnedThread({
+      id: `local:claude:knife-tab-${tabId}`,
+      nodeId: "local",
+      runtime: "claude",
+      nativeId: `knife-tab-${tabId}`,
+      knifeTabId: tabId,
+      goalId: goal.id,
+      projectKey: goal.projectKey,
+      repoPath: lease.worktreePath,
+      gitBranch: lease.branch,
+      title: goal.title,
+      now: this.nowFn(),
+    });
+    return this.deliverToPhoneWorker(goal, tabId, goal.sessionId ? text : this.jobs.codeBrief(goal, goal.prompt));
+  }
+
+  private prepareHeadlessCode(goal: GoalRecord): string {
+    const existing = this.store.getWorktreeLeaseByGoal(goal.id);
+    if (existing && existing.status === "active" && isSameRepo(existing.repoPath, goal.repoPath) && fs.existsSync(existing.worktreePath))
+      return existing.worktreePath;
+    const lease = allocateGoalWorktree({
+      repoPath: goal.repoPath!,
+      slug: slugifyBranch(goal.title),
+      worktreesDir: this.config.worktreesDir,
+      augmentedPath: this.config.augmentedPath,
+    });
+    this.store.createWorktreeLease({ ...lease, goalId: goal.id, now: this.nowFn() });
+    this.store.updateGoal(goal.id, {
+      projectKey: resolveRepoCheckout(goal.repoPath, this.config.augmentedPath)?.projectKey ?? goal.repoPath,
+      verifyCmd: goal.verifyCmd ?? discoverRepoHarness(goal.repoPath!).verifyCmd,
+    }, this.nowFn());
+    return lease.worktreePath;
+  }
+
+  /** Codex and agy cannot commit from their sandbox, so Chief commits what they left before checking it. */
+  private async verifyHeadless(goal: GoalRecord): Promise<void> {
+    const lease = this.store.getWorktreeLeaseByGoal(goal.id);
+    if (lease) {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: lease.worktreePath,
+          encoding: "utf8",
+          timeout: 30_000,
+          stdio: ["ignore", "pipe", "pipe"],
+          env: { ...process.env, PATH: this.config.augmentedPath },
+        });
+      if (git("status", "--porcelain").trim()) {
+        git("add", "-A");
+        git("commit", "-m", goal.title);
+      }
+    }
+    await this.runGoalVerification(goal, null, "live");
+  }
+
+  /** A phone job whose tab was closed: check the work it left, or say it didn't finish. */
+  private async checkMissingWorkers(current: ManagedThread[]): Promise<void> {
+    for (const goal of this.store.listUnfinishedJobs()) {
+      if (goal.kind !== "code" || goal.status !== "running" || !this.jobs.workerGone(goal)) continue;
+      if (current.some((t) => t.goalId === goal.id) || (await this.workerTab(goal)) !== null) continue;
+      const lease = this.store.getWorktreeLeaseByGoal(goal.id);
+      const info = lease ? resolveRepoCheckout(lease.worktreePath, this.config.augmentedPath) : null;
+      const base = lease ? resolveRepoCheckout(lease.repoPath, this.config.augmentedPath) : null;
+      if (info?.headSha && base?.headSha && info.headSha !== base.headSha) await this.runGoalVerification(goal, null, "live");
+      else this.jobs.finishUnfinished(goal);
+    }
+  }
+
+  private async waitForPromptAndDeliverBrief(
+    tabId: number,
+    brief: string,
+    mayType: () => boolean = () => true
+  ): Promise<boolean> {
     for (let i = 0; i < this.spawnMaxPolls; i++) {
       const screen = await this.knife.readTab(tabId);
       if (screen) {
         if (TRUST_PROMPT_PATTERN.test(screen)) {
           await this.knife.keyTab(tabId, "enter");
-        } else if (PROMPT_READY_PATTERN.test(screen)) {
+        } else if (PROMPT_READY_PATTERN.test(screen) && mayType()) {
           return this.knife.typeTab(tabId, brief);
         }
       }
@@ -777,17 +961,28 @@ export class ChiefOrchestrator {
       }
     }
     // Last-resort type attempt if prompt pattern wasn't matched verbatim
+    if (!mayType()) return false;
     return this.knife.typeTab(tabId, brief);
   }
 
   async runGoalVerification(
     goal: GoalRecord,
-    thread: ManagedThread,
-    mode: OperatingMode,
+    thread: ManagedThread | null,
+    mode: "shadow" | "live",
     now = this.nowFn()
   ): Promise<void> {
     if (this.goalsInFlight.has(goal.id)) return;
     this.goalsInFlight.add(goal.id);
+    const phone = this.jobs.isPhoneJob(goal);
+    const workerRuntime = thread?.runtime ?? (goal.preferredRuntime === "auto" ? "claude" : goal.preferredRuntime);
+    /** Sends the worker back to fix something. A phone job without an open tab gets it as its next turn. */
+    const sendBack = async (text: string) => {
+      if (phone && (!thread || !this.jobs.usesTab(goal))) this.jobs.sendFix(goal, text);
+      else if (thread) {
+        await this.actions.sendToThread(thread, { kind: "type", value: text });
+        if (phone) this.jobs.markDelivered(goal.id);
+      }
+    };
     try {
       const lease = this.store.getWorktreeLeaseByGoal(goal.id);
       if (!lease) return;
@@ -804,7 +999,7 @@ export class ChiefOrchestrator {
 
       this.store.recordAudit({
         mode,
-        threadId: thread.id,
+        threadId: thread?.id ?? null,
         goalId: goal.id,
         action: "verify",
         reason: verifyRes.passed
@@ -814,12 +1009,18 @@ export class ChiefOrchestrator {
         ts: now,
       });
 
+      if (phone && this.store.getGoal(goal.id)?.status !== "verifying") return; // stopped meanwhile
+      if (phone) {
+        const clean = !verifyRes.reasons.some((r) => r.startsWith("Working tree is dirty"));
+        if (this.jobs.finishWithoutReview(goal, verifyRes.commitCount, clean)) return;
+      }
+
       if (!verifyRes.passed) {
         if (goal.verifyRounds < 2) {
           const nextRound = goal.verifyRounds + 1;
           this.store.updateGoal(goal.id, { status: "running", verifyRounds: nextRound }, now);
           const fixPrompt = `Chief verification failed (attempt ${nextRound}/2). Fix these issues, re-run verification, and commit cleanly:\n${verifyRes.reasons.join("\n")}`;
-          await this.actions.sendToThread(thread, { kind: "type", value: fixPrompt });
+          await sendBack(fixPrompt);
           return;
         }
         // Exhausted 2 rounds: leave tab OPEN for live inspection + escalate verify_failed
@@ -829,7 +1030,7 @@ export class ChiefOrchestrator {
           now
         );
         this.store.createDecision({
-          threadId: thread.id,
+          threadId: thread?.id ?? null,
           goalId: goal.id,
           kind: "verify_failed",
           title: `${goal.title} — verify failed`,
@@ -837,13 +1038,13 @@ export class ChiefOrchestrator {
           proposedAction: "Inspect the open worker tab or retry verification",
           actionJson: {
             type: "retry_verify",
-            tabId: thread.knifeTabId ?? undefined,
+            tabId: thread?.knifeTabId ?? undefined,
             dir: lease.worktreePath,
             branch: lease.branch,
             baseRef: lease.baseRef,
-            runtime: thread.runtime,
-            nativeId: thread.nativeId,
-            claudeConfigDir: thread.claudeConfigDir,
+            runtime: workerRuntime,
+            nativeId: thread?.nativeId ?? goal.sessionId ?? undefined,
+            claudeConfigDir: thread?.claudeConfigDir ?? null,
           },
           provenance: "system_guard",
           now,
@@ -854,7 +1055,7 @@ export class ChiefOrchestrator {
       // Step 2: Independent cross-model critic pass (different runtime than worker!)
       const critic = await this.brain.reviewDiff({
         goal,
-        workerRuntime: thread.runtime,
+        workerRuntime,
         worktreePath: lease.worktreePath,
         baseRef: lease.baseRef,
         diffStat: verifyRes.diffStat,
@@ -862,9 +1063,10 @@ export class ChiefOrchestrator {
         verifyOutput: verifyRes.verifyOutput,
       });
 
+      if (phone && this.store.getGoal(goal.id)?.status !== "verifying") return;
       this.store.recordAudit({
         mode,
-        threadId: thread.id,
+        threadId: thread?.id ?? null,
         goalId: goal.id,
         action: "critic",
         reason:
@@ -881,7 +1083,7 @@ export class ChiefOrchestrator {
           const nextCritic = goal.criticRounds + 1;
           this.store.updateGoal(goal.id, { status: "running", criticRounds: nextCritic }, now);
           const feedback = `Independent ${critic.criticRuntime} code review found concrete blockers (round ${nextCritic}/2). Fix them, re-run verification, and commit:\n- ${critic.blockers.join("\n- ")}`;
-          await this.actions.sendToThread(thread, { kind: "type", value: feedback });
+          await sendBack(feedback);
           return;
         }
         // Exhausted 2 critic rounds: leave tab OPEN + escalate verify_failed
@@ -891,20 +1093,20 @@ export class ChiefOrchestrator {
           now
         );
         this.store.createDecision({
-          threadId: thread.id,
+          threadId: thread?.id ?? null,
           goalId: goal.id,
           kind: "verify_failed",
           title: `${goal.title} — critic blockers remain`,
           detail: `Cross-model critic (${critic.criticRuntime}) blockers:\n- ${critic.blockers.join("\n- ")}`,
           actionJson: {
             type: "retry_verify",
-            tabId: thread.knifeTabId ?? undefined,
+            tabId: thread?.knifeTabId ?? undefined,
             dir: lease.worktreePath,
             branch: lease.branch,
             baseRef: lease.baseRef,
-            runtime: thread.runtime,
-            nativeId: thread.nativeId,
-            claudeConfigDir: thread.claudeConfigDir,
+            runtime: workerRuntime,
+            nativeId: thread?.nativeId ?? goal.sessionId ?? undefined,
+            claudeConfigDir: thread?.claudeConfigDir ?? null,
           },
           provenance: "ai_drafted",
           now,
@@ -913,11 +1115,11 @@ export class ChiefOrchestrator {
       }
 
       // Step 3: Clean pass -> close Chief-spawned tab to reclaim MCP RAM while preserving worktree
-      if (thread.spawnedByChief && thread.knifeTabId !== null) {
+      if (thread?.spawnedByChief && thread.knifeTabId !== null) {
         const closed = await this.knife.closeTab(thread.knifeTabId);
         this.store.recordAudit({
           mode,
-          threadId: thread.id,
+          threadId: thread?.id ?? null,
           goalId: goal.id,
           action: "close",
           reason: closed
@@ -930,7 +1132,7 @@ export class ChiefOrchestrator {
 
       // Step 4: Per-Project Integration Refinery — merge finished branch into `chief/integrate` and run combined verify!
       const repoInfo = resolveRepoCheckout(lease.repoPath, this.config.augmentedPath);
-      const projectKey = goal.projectKey ?? thread.projectKey ?? repoInfo?.projectKey ?? lease.repoPath;
+      const projectKey = goal.projectKey ?? thread?.projectKey ?? repoInfo?.projectKey ?? lease.repoPath;
       const projectName = repoInfo?.projectName ?? path.basename(lease.repoPath);
       const integNote = await this.integrateBranchIntoProject({
         projectKey,
@@ -942,12 +1144,14 @@ export class ChiefOrchestrator {
         goalTitle: goal.title,
         verifyCmd: goal.verifyCmd,
         mode,
+        // A fix worker would run without the phone job's safety hook
+        autoFix: !phone,
         now,
       });
 
       this.store.updateGoal(goal.id, { status: "needs_you", summary: critic.summary }, now);
       this.store.createDecision({
-        threadId: thread.id,
+        threadId: thread?.id ?? null,
         goalId: goal.id,
         kind: "ready_to_review",
         title: `${path.basename(lease.repoPath)} — ready to review (${lease.branch})`,
@@ -961,15 +1165,16 @@ export class ChiefOrchestrator {
           baseRef: lease.baseRef,
           prTitle: critic.prTitle,
           prBody: critic.prBody,
-          runtime: thread.runtime,
-          nativeId: thread.nativeId,
-          claudeConfigDir: thread.claudeConfigDir,
+          runtime: workerRuntime,
+          nativeId: thread?.nativeId ?? goal.sessionId ?? undefined,
+          claudeConfigDir: thread?.claudeConfigDir ?? null,
         },
         provenance: "ai_drafted",
         now,
       });
     } finally {
       this.goalsInFlight.delete(goal.id);
+      if (phone) this.jobs.kick();
     }
   }
 
@@ -987,7 +1192,9 @@ export class ChiefOrchestrator {
     goalId: string | null;
     goalTitle: string;
     verifyCmd: string | null;
-    mode: OperatingMode;
+    mode: "shadow" | "live";
+    /** Open a worker to repair a failed merge (default true). */
+    autoFix?: boolean;
     now?: number;
   }): Promise<string> {
     const now = input.now ?? this.nowFn();
@@ -1008,7 +1215,7 @@ export class ChiefOrchestrator {
       worktreesDir: this.config.worktreesDir,
       integrationBranch: existing.integrationBranch,
       verifyCmdOverride: input.verifyCmd,
-      abortOnConflict: input.mode === "shadow" || existing.fixRounds >= 2,
+      abortOnConflict: input.mode === "shadow" || input.autoFix === false || existing.fixRounds >= 2,
       augmentedPath: this.config.augmentedPath,
     });
 
@@ -1061,7 +1268,7 @@ export class ChiefOrchestrator {
       },
     ];
 
-    if (input.mode === "live" && existing.fixRounds < 2) {
+    if (input.mode === "live" && input.autoFix !== false && existing.fixRounds < 2) {
       const nextRound = existing.fixRounds + 1;
       const fixTabId = await this.knife.openAgent({
         runtime: "claude",
@@ -1150,17 +1357,18 @@ export class ChiefOrchestrator {
   // ─── RPC Command Handlers ───
 
   async handleRpc(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (JobService.handles(method)) return this.jobs.handle(method, params);
     const now = this.nowFn();
     switch (method) {
       case "snapshot":
         return this.getSnapshot();
 
       case "mode.set": {
-        const mode = params.mode === "live" ? "live" : "shadow";
+        const mode = parseMode(params.mode) ?? "shadow";
         this.store.setMode(mode);
         const snap = this.getSnapshot();
         this.onSnapshot?.(snap);
-        if (mode === "live") this.wake();
+        if (mode !== "shadow") this.wake();
         return { mode, snapshot: snap };
       }
 
@@ -1188,7 +1396,7 @@ export class ChiefOrchestrator {
           now,
         });
         this.store.recordAudit({
-          mode: this.store.getMode(this.config.defaultMode),
+          mode: this.actingMode(),
           goalId: goal.id,
           action: "goal_queued",
           reason: `Goal queued: ${goal.title}`,
@@ -1197,7 +1405,7 @@ export class ChiefOrchestrator {
         });
         const snap = this.getSnapshot();
         this.onSnapshot?.(snap);
-        if (this.store.getMode(this.config.defaultMode) === "live") this.wake();
+        if (this.mode() !== "shadow") this.wake();
         return goal;
       }
 
@@ -1228,7 +1436,7 @@ export class ChiefOrchestrator {
           created.push(g);
         }
         this.store.recordAudit({
-          mode: this.store.getMode(this.config.defaultMode),
+          mode: this.actingMode(),
           action: "goal_batch_queued",
           reason: `Queued ${created.length} concurrent ideas${projectKey ? ` for ${path.basename(projectKey)}` : ""}`,
           outcome: "applied",
@@ -1236,7 +1444,7 @@ export class ChiefOrchestrator {
         });
         const snap = this.getSnapshot();
         this.onSnapshot?.(snap);
-        if (this.store.getMode(this.config.defaultMode) === "live") this.wake();
+        if (this.mode() !== "shadow") this.wake();
         return created;
       }
 
@@ -1293,7 +1501,7 @@ export class ChiefOrchestrator {
           now,
         });
         this.store.recordAudit({
-          mode: this.store.getMode(this.config.defaultMode),
+          mode: this.actingMode(),
           action: "create_combined_pr",
           reason: res.message,
           outcome: "applied",
@@ -1336,7 +1544,7 @@ export class ChiefOrchestrator {
         const projectKey = String(params.projectKey ?? "");
         const proj = this.store.getProjectIntegration(projectKey);
         if (!proj) throw new Error(`Unknown project ${projectKey}`);
-        const mode = this.store.getMode(this.config.defaultMode);
+        const mode = this.actingMode();
         const leases = this.store.listWorktreeLeases("active").filter((l) => {
           const info = resolveRepoCheckout(l.repoPath, this.config.augmentedPath);
           return info?.projectKey === projectKey;
@@ -1405,7 +1613,7 @@ export class ChiefOrchestrator {
           message = "Paused in Chief (Hands-off) — stop in Codex if still running";
         }
         this.store.recordAudit({
-          mode: this.store.getMode(this.config.defaultMode),
+          mode: this.actingMode(),
           threadId,
           goalId: thread.goalId,
           action: "interrupt",
@@ -1448,12 +1656,12 @@ export class ChiefOrchestrator {
           const goal = this.store.getGoal(dec.goalId);
           const thread = this.store.getThreadByGoal(dec.goalId);
           this.store.resolveDecision(decisionId, "approved", "Retrying verification", now);
-          if (goal && thread) {
+          if (goal && (thread || this.jobs.isPhoneJob(goal))) {
             this.store.updateGoal(goal.id, { verifyRounds: 0, criticRounds: 0 }, now);
             await this.runGoalVerification(
               this.store.getGoal(goal.id)!,
               thread,
-              this.store.getMode(this.config.defaultMode),
+              this.actingMode(),
               now
             );
           }
