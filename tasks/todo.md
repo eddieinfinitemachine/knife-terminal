@@ -891,7 +891,7 @@ Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktree
 - [ ] 1. Chief daemon: `jobs` mode, question + errand kinds, `job.*` socket calls, `chief job` CLI, repeat collision alerts stopped
 - [ ] 2. Mac bridge in Knife: iCloud ↔ chief.sock, claim, lease, freshness, roles
 - [ ] 3. iPhone app `Chief`: record, threads, approvals, notifications
-- [ ] 4. Eddie's yes: chief.sqlite columns + `job_events`, iCloud `ChiefZone` types
+- [x] 4. Eddie said yes 2026-12-25, once the tests pass: chief.sqlite columns + `job_events`, iCloud `ChiefZone` types. Copy the database file first. Still to ask: replacing Knife on the MacBook, anything on the mini
 - [ ] 5. Install on the MacBook, `jobs` mode, five real requests from the phone
 - [ ] 6. Mini: Knife signed for the Zelig iCloud container + Chief as `backup`; test with the MacBook asleep
 - [ ] 7. Connect `im-department` for company work
