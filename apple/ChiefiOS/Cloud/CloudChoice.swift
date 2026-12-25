@@ -1,4 +1,5 @@
 import Foundation
+import KnifeKit
 
 /// Which store this run talks to. A simulator never reaches iCloud unless it is told to, a device does unless it
 /// is told not to, and a demo or a test run never can.
