@@ -895,11 +895,11 @@ Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktree
 - [x] 3c. (merged, seen in pictures, Eddie approved the install; clicking still to check) Knife's Chief screen: Eddie, 2026-12-25: "this is confusing", "i have no idea what they want me to do". Being redone on `chief-phone-mac`; show him before installing
 - [x] 4. Eddie said yes 2026-12-25, once the tests pass: chief.sqlite columns + `job_events`, iCloud `ChiefZone` types. Copy the database file first. Still to ask: replacing Knife on the MacBook, anything on the mini
 - [ ] 5. (installed 2026-12-25, see `install.log` in `~/Library/Application Support/Knife Terminal/install-2026-12-25/`; check it, then) `jobs` mode, five real requests from the phone
-- [ ] 5b. Phone update waiting for EC PRO to be reachable: `make install-chief-ios` (new icon, text for Knife's alerts). Knife for iPhone needs its own rebuild for Chief's alert texts
+- [x] 5b. Phone update installed 2026-12-25 22:01 (new icon, no notifications). Knife for iPhone needs its own rebuild for Chief's alert texts
 - [ ] 6. Mini: Knife signed for the Zelig iCloud container + Chief as `backup`; test with the MacBook asleep
 - [ ] 7. Connect `im-department` for company work
 - [ ] Knife: an unknown command-line argument should print a line and exit, and a second copy under the same bundle id should refuse to
       restore tabs or clear iCloud records while the first is running (a stray `--help` did both on 2026-12-25)
 
 - [x] Chief for iPhone sends no notifications (Eddie, 2026-12-25): no permission prompt, badge or toggle, and it tells iCloud to delete the "chief-alerts" subscription each time it starts. Macs still write ChiefAlert records; nothing reads them.
-- [ ] Install that build on his iPhone and see that no alert arrives after a request.
+- [ ] (installed 2026-12-25 22:01 and started in the background, which unregisters the phone for pushes; he still has to open it once, because `stopAlerts()` only runs while the app is in front) See that no alert arrives after a request.
