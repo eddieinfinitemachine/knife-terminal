@@ -66,6 +66,11 @@ const DEPLOYING_CODE = /vercel\s+[^\n]*--prod|wrangler\s+deploy|fly\s+deploy|gh\
 const DDL = /\b(create|alter|drop|truncate|rename)\s+(or\s+replace\s+)?(unique\s+|temp(orary)?\s+|materialized\s+)?(table|index|view|schema|database|type|policy|function|trigger|column|extension|sequence|role)\b|\benable\s+row\s+level\s+security\b/i;
 const ROW_DELETE = /\bdelete\s+from\b|\btruncate\b/i;
 
+/** Deleting from inside a program, where the shell rules can't see it. */
+const DELETING_CODE = /\brmtree\s*\(|\bos\.(remove|unlink|rmdir|removedirs)\s*\(|\.unlink\s*\(|\b(rm|rmdir|unlink)(Sync)?\s*\(|\brimraf\b|\bsend2trash\b|FileUtils\.(rm|remove)|File\.delete/;
+/** A place outside the current folder, as programs write it. */
+const FAR_PATH = /["'`](\/(?!tmp\b|private\/tmp\b)|~|\.\.)|homedir\(|expanduser|Path\.home|\bHOME\b/;
+
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 const INTERPRETERS = new Set(["node", "python", "python3", "bun", "deno", "tsx", "ts-node", "ruby", "perl", "php", "uv"]);
 const RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
@@ -145,7 +150,13 @@ interface Walk {
   cwd: string;
   branch: string | null | undefined;
   depth: number;
+  /** Shell variables set earlier in the same command line. Shared by everything nested in it. */
+  vars: Map<string, string>;
 }
+
+/** Puts in the values of variables the command line itself set, so `X=send; node $X.mjs` is judged as send.mjs. */
+const fill = (w: Walk, word: string) =>
+  word.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a?: string, b?: string) => w.vars.get(a ?? b ?? "") ?? all);
 
 function expand(w: Walk, word: string): string | null {
   let p = word.replace(/^~(?=\/|$)/, w.ctx.homeDir);
@@ -167,6 +178,18 @@ function mayDelete(w: Walk, target: string): boolean {
   const real = path.join(realish(path.dirname(fixed)), path.basename(fixed));
   const roots = [...w.ctx.ownRoots, "/tmp", "/private/tmp", os.tmpdir()].map(realish);
   return roots.some((r) => strictlyInside(real, r));
+}
+
+/** Files that decide what runs by itself on this Mac, and with which rights. */
+function startsThings(file: string, ctx: GateContext): GateVerdict | null {
+  const real = realish(file.replace(/^~(?=\/|$)/, ctx.homeDir));
+  if (/\/\.claude[^/]*\/settings[^/]*\.json$/.test(real)) return { decision: "deny", reason: "A job may not change Claude's settings: its own safety check lives there." };
+  const home = path.relative(realish(ctx.homeDir), real);
+  const risky =
+    /^(\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|profile|gitconfig|npmrc|netrc)$|\.ssh\/|\.config\/(git|gh|fish)\/|Library\/LaunchAgents\/|\.codex\/(config|hooks|AGENTS)|\.gemini\/.*settings|\.claude[^/]*\/(hooks|plugins|agents|commands)\/|\.local\/bin\/)/.test(home) ||
+    /^\/(private\/)?(Library\/Launch(Agents|Daemons)|etc|var\/at)\//.test(real) ||
+    /\/\.git\/(hooks\/|config$)/.test(real);
+  return risky ? ask("other", "Change what runs by itself on the Mac?", `edits ${path.basename(real)}`) : null;
 }
 
 const inOwnRoot = (w: Walk) => w.ctx.ownRoots.map(realish).some((r) => realish(w.cwd) === r || strictlyInside(realish(w.cwd), r));
@@ -303,6 +326,35 @@ function packageScript(cwd: string, name: string): string | null {
   }
 }
 
+/** A script and the files beside it that it loads, two steps deep. */
+function withLocalImports(file: string, text: string): Map<string, string> {
+  const seen = new Map([[file, text]]);
+  let layer = [file];
+  for (let step = 0; step < 2; step++) {
+    const next: string[] = [];
+    for (const from of layer) {
+      const code = seen.get(from)!;
+      const dir = path.dirname(from);
+      const wanted = file.endsWith(".py")
+        ? [...code.matchAll(/^\s*(?:from|import)\s+\.?([\w.]+)/gm)].map((m) => `${m[1].replace(/\./g, "/")}.py`)
+        : [...code.matchAll(/(?:from|import|require)\s*\(?\s*["'`](\.{1,2}\/[^"'`]+)["'`]/g)].map((m) => m[1]);
+      for (const ref of wanted) {
+        const bare = path.resolve(dir, ref);
+        for (const c of [bare, ...[".ts", ".tsx", ".mjs", ".js", ".cjs"].map((e) => bare + e), bare.replace(/\.js$/, ".ts"), path.join(bare, "index.ts"), path.join(bare, "index.js")]) {
+          if (seen.has(c)) break;
+          const t = seen.size < 60 ? readSmallText(c) : null;
+          if (t === null) continue;
+          seen.set(c, t);
+          next.push(c);
+          break;
+        }
+      }
+    }
+    layer = next;
+  }
+  return seen;
+}
+
 function classifyScript(file: string, args: string[], w: Walk, shell: boolean): GateVerdict {
   const name = base(file);
   if (name === "wg.mjs") {
@@ -314,10 +366,15 @@ function classifyScript(file: string, args: string[], w: Walk, shell: boolean): 
     return ask("send", "Send this message?", name);
   if (/^(deploy|release|ship)([-_.][\w.-]*)?\.(m?[jt]s|c?js|py|sh|rb)$/i.test(name)) return ask("deploy", "Deploy this?", name);
   const abs = expand(w, file);
-  const text = abs ? readSmallText(abs) : null;
+  if (abs === null) return ask("other", "Run a script Chief can't identify?", `${file} is only known when it runs`);
+  const text = readSmallText(abs);
   if (text !== null) {
-    if (SENDING_CODE.test(text)) return ask("send", "Run a script that can send messages?", `${name} contains code that sends`);
-    if (DEPLOYING_CODE.test(text)) return ask("deploy", "Run a script that deploys?", `${name} deploys`);
+    for (const [part, code] of withLocalImports(abs!, text)) {
+      const via = part === abs ? name : `${name} uses ${base(part)}, which`;
+      if (SENDING_CODE.test(code)) return ask("send", "Run a script that can send messages?", `${via} contains code that sends`);
+      if (DEPLOYING_CODE.test(code)) return ask("deploy", "Run a script that deploys?", `${via} deploys`);
+    }
+    if (!shell && DELETING_CODE.test(text) && !inOwnRoot(w)) return ask("delete", "Run a script that can delete files?", `${name} deletes files`);
     if (shell) return classifyShellText(text, { ...w, depth: w.depth + 1 });
   }
   return PASS;
@@ -342,8 +399,18 @@ function unwrap(words: string[]): string[] {
   return out;
 }
 
-function classifyCommand(cmd: ShellCommand, w: Walk): GateVerdict {
+const FILE_CHANGERS = new Set(["tee", "cp", "mv", "ln", "install", "sed", "perl", "ditto", "rsync", "touch", "chmod", "plutil", "defaults"]);
+
+function classifyCommand(raw: ShellCommand, w: Walk): GateVerdict {
+  const set = raw.env.map((e) => /^(\w+)=([\s\S]*)$/.exec(e)).filter((m) => m !== null);
+  if (raw.words.length === 0) for (const [, k, v] of set) w.vars.set(k, fill(w, v));
+  const cmd: ShellCommand = { ...raw, words: raw.words.map((x) => fill(w, x)), writes: raw.writes.map((x) => fill(w, x)), reads: raw.reads.map((x) => fill(w, x)) };
   const words = unwrap(cmd.words);
+  for (const f of [...cmd.writes, ...(FILE_CHANGERS.has(base(words[0] ?? "")) ? positional(words.slice(1)) : [])]) {
+    const abs = expand(w, f);
+    const v = abs && startsThings(abs, w.ctx);
+    if (v) return v;
+  }
   const head = words[0] ?? "";
   if (!head) return PASS;
   const name = base(head);
@@ -394,6 +461,7 @@ function classifyCommand(cmd: ShellCommand, w: Walk): GateVerdict {
     if (inline !== null) {
       if (SENDING_CODE.test(inline)) return ask("send", "Run code that can send messages?", "inline code that sends");
       if (DEPLOYING_CODE.test(inline)) return ask("deploy", "Run code that deploys?", "inline code that deploys");
+      if (DELETING_CODE.test(inline) && (!inOwnRoot(w) || FAR_PATH.test(inline))) return ask("delete", "Run code that can delete files?", "inline code that deletes");
       return classifySql(inline) ?? PASS;
     }
     const rest = name === "uv" || name === "deno" ? args.filter((a) => a !== "run") : args;
@@ -444,6 +512,16 @@ function classifyCommand(cmd: ShellCommand, w: Walk): GateVerdict {
       return /\b(send|post|chat|deploy|run)\b/.test(joined) ? ask("send", "Send this message?", name) : PASS;
     case "stripe":
       return /\b(list|retrieve|logs|listen|login|help|--version)\b/.test(joined) ? PASS : ask("spend", "Make this payment change?", "stripe");
+    case "crontab":
+      return args[0] === "-l" ? PASS : ask("other", "Change what runs by itself on the Mac?", "crontab");
+    case "truncate":
+      return positional(args).filter((t) => !/^\d+$/.test(t)).every((t) => mayDelete(w, t)) ? PASS : ask("delete", "Empty this file?", "truncate");
+    case "mv": {
+      const paths = positional(args);
+      const to = paths[paths.length - 1] ?? "";
+      const trash = /(^|\/)\.Trash(\/|$)|^\/dev\/null$/.test(to);
+      return trash && !paths.slice(0, -1).every((t) => mayDelete(w, t)) ? ask("delete", "Move this to the Trash?", "moves files to the Trash") : PASS;
+    }
     case "rm":
     case "rmdir":
     case "unlink":
@@ -537,6 +615,8 @@ function classifyCommand(cmd: ShellCommand, w: Walk): GateVerdict {
     default:
       break;
   }
+  // A command whose name is only known when it runs
+  if (/[$`]/.test(head) && expand(w, head) === null) return ask("other", "Run a command Chief can't identify?", `${head} is only known when it runs`);
   // A script run by its own path
   if (/[/]/.test(head) || /\.(sh|m?js|py|rb)$/.test(head)) {
     const abs = expand(w, head);
@@ -656,7 +736,7 @@ export function classifyToolCall(toolName: string, toolInput: Record<string, unk
     if (question) return READ;
     const { commands, ok } = parseShell(command);
     if (ok && commands.length > 0 && commands.every((c) => isChiefJob(c.words, ctx))) return READ;
-    return classifyShellText(command, { ctx, cwd: ctx.cwd, branch: undefined, depth: 0 });
+    return classifyShellText(command, { ctx, cwd: ctx.cwd, branch: undefined, depth: 0, vars: new Map() });
   }
   if (toolName.startsWith("mcp__")) {
     if (/^mcp__(computer-use|claude-in-chrome|easel)__|playwright|browser/i.test(toolName))
@@ -670,7 +750,8 @@ export function classifyToolCall(toolName: string, toolInput: Record<string, unk
   if (question) return denied("This is a question, so only tools that read are allowed.");
   if (EDIT_TOOLS.has(toolName)) {
     const file = String(toolInput.file_path ?? toolInput.notebook_path ?? "");
-    return file && isHidden(path.resolve(ctx.cwd, file), ctx) ? denied("A job may not change Chief's own files.") : PASS;
+    if (file && isHidden(path.resolve(ctx.cwd, file), ctx)) return denied("A job may not change Chief's own files.");
+    return (file && startsThings(path.resolve(ctx.cwd, file.replace(/^~(?=\/|$)/, ctx.homeDir)), ctx)) || PASS;
   }
   if (toolName === "AskUserQuestion") return denied("He is not at this screen. Use chief job ask, then end your turn.");
   if (AGENT_TOOLS.has(toolName)) return PASS; // subagents go through this same gate

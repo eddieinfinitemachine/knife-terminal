@@ -376,14 +376,15 @@ struct ChiefContentFace: View {
     @ViewBuilder
     private var statusPill: some View {
         if connected {
-            let isLive = snapshot.mode == .live
+            let isLive = snapshot.mode != .shadow
             Button {
-                actions.onToggleMode(isLive ? .shadow : .live)
+                // On is `jobs`: a click never hands Chief the tabs Eddie works in. Full autopilot is `chief mode live`.
+                actions.onToggleMode(isLive ? .shadow : .jobs)
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: isLive ? "bolt.circle.fill" : "eye.fill")
                         .font(.system(size: 10 * scale))
-                    Text(isLive ? "Live Autopilot" : "Shadow Mode")
+                    Text(snapshot.mode == .live ? "Live Autopilot" : isLive ? "Doing Jobs" : "Shadow Mode")
                         .font(ui(11 * scale, bold: true))
                 }
                 .padding(.horizontal, 9)
@@ -399,7 +400,7 @@ struct ChiefContentFace: View {
                 .foregroundStyle(isLive ? theme.accentColor : .primary)
             }
             .buttonStyle(.plain)
-            .help(isLive ? "Switch to Shadow Mode (observe & log only)" : "Switch to Live Autopilot")
+            .help(isLive ? "Switch to Shadow Mode (observe & log only)" : "Let Chief do the jobs you give it. It only watches your other tabs")
         } else {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {

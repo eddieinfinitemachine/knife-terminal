@@ -156,4 +156,15 @@ final class ChiefModelsTests: XCTestCase {
         XCTAssertEqual(scoped.threads.map(\.id), ["t1"])
         XCTAssertEqual(scoped.decisions.map(\.id), ["d1"])
     }
+
+    func testJobsModeDecodesAndLeavesHisTabsAlone() throws {
+        func mode(_ raw: String) throws -> ChiefMode { try JSONDecoder().decode([ChiefMode].self, from: Data("[\"\(raw)\"]".utf8))[0] }
+        XCTAssertEqual(try mode("jobs"), .jobs)
+        XCTAssertEqual(try mode("something newer"), .shadow)
+        var his = ChiefThread(id: "a", runtime: .claude, host: "knife-tab", nativeId: "s", knifeTabId: 1, title: "his", state: .idle)
+        let snap = { (t: ChiefThread) in ChiefSnapshot(mode: .jobs, threads: [t]) }
+        XCTAssertFalse(ChiefFreeze.shouldSuppressAutoAnswer(tabId: 1, connected: true, snapshot: snap(his), nowMs: 1_000_000))
+        his.goalId = "goal_1"
+        XCTAssertTrue(ChiefFreeze.shouldSuppressAutoAnswer(tabId: 1, connected: true, snapshot: snap(his), nowMs: 1_000_000))
+    }
 }

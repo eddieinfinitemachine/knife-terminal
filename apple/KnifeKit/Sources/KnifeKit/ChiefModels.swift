@@ -51,7 +51,14 @@ public enum ChiefAutonomy: String, Codable, Sendable {
 
 public enum ChiefMode: String, Codable, Sendable {
     case shadow
+    /// Does what Eddie hands it (the phone, `chief goal`) and only watches everything else.
+    case jobs
     case live
+
+    /// A mode this Knife doesn't know reads as watching: one new word must not cost the whole snapshot.
+    public init(from decoder: Decoder) throws {
+        self = ChiefMode(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .shadow
+    }
 }
 
 public enum ChiefDecisionKind: String, Codable, Sendable {
@@ -449,7 +456,9 @@ public enum ChiefFreeze {
         switch snapshot.mode {
         case .shadow:
             return false
-        case .live:
+        case .jobs where thread?.goalId == nil:
+            return false // his own tab: Chief only watches it
+        case .jobs, .live:
             // In live mode, Chief owns every non-focus-protected auto tab
             guard let thread else { return false }
             return !thread.isFocusProtected(nowMs: nowMs, cooldownMs: cooldownMs)
