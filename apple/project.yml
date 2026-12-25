@@ -207,7 +207,9 @@ targets:
     deploymentTarget: "26.0"  # on-device SpeechAnalyzer
     sources:
       - path: ChiefiOS
-        excludes: [Info.plist, Chief.entitlements]
+        excludes: [Info.plist, Chief.entitlements, AppIcon.icon]
+      - path: ChiefiOS/AppIcon.icon
+        buildPhase: resources
     dependencies:
       - package: KnifeKit
     info:

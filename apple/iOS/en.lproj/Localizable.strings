@@ -1,2 +1,5 @@
 /* CloudKit alert push body: %1$@ is the Alert record's message field */
 "KNIFE_ALERT" = "🔪 %1$@";
+/* Chief for iPhone shares this iCloud container, and iOS gives each app the other's alerts: without a text here, the bare keys are shown */
+"CHIEF_ALERT_TITLE" = "%1$@";
+"CHIEF_ALERT_BODY" = "%1$@";
