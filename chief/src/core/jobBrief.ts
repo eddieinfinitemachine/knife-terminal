@@ -29,7 +29,8 @@ export function reportRules(runtime: RuntimeKind, jobId: string, chief: string):
     `- When only he can decide: ${chief} job ask --job ${jobId} --text "…" --choice "…" --choice "…" and then end your turn. His answer arrives as your next message.`,
     `- A useful step in a long job: ${chief} job note --job ${jobId} --text "…" (one plain line).`,
     "Sending anything to a person, deploying, spending, merging to main, deleting outside your own working copy and changing a database's structure all need his yes, for that exact action.",
-    `Prepare it completely, then make the call once: Chief holds it, shows him the exact content and lets it run only if he approves. For an action Chief could not recognise by itself, ask first: ${chief} job approve --job ${jobId} --title "…" --kind send|deploy|spend|merge|delete|schema|other --exact-file FILE (exit 0 approved, 3 declined, 4 not answered yet).`,
+    "Prepare it completely, then just make the call, once. Chief holds the call itself, shows him exactly what it contains and runs it only if he approves. Do not ask him first in any way: he would be asked twice for the same thing.",
+    `The one exception is an action that is not a tool call Chief can see (a click in an app, a step inside a program you wrote), stop before that step and ask: ${chief} job approve --job ${jobId} --title "…" --kind send|deploy|spend|merge|delete|schema|other --exact-file FILE (exit 0 approved, 3 declined, 4 not answered yet).`,
     "If he declines, do not do it another way. If the answer has not come yet, end your turn: you will be woken when it does. Never look for a way around this.",
   ].join("\n");
 }
