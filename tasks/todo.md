@@ -895,3 +895,5 @@ Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktree
 - [ ] 5. Install on the MacBook, `jobs` mode, five real requests from the phone
 - [ ] 6. Mini: Knife signed for the Zelig iCloud container + Chief as `backup`; test with the MacBook asleep
 - [ ] 7. Connect `im-department` for company work
+- [ ] Knife: an unknown command-line argument should print a line and exit, and a second copy under the same bundle id should refuse to
+      restore tabs or clear iCloud records while the first is running (a stray `--help` did both on 2026-12-25)

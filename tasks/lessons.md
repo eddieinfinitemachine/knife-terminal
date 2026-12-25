@@ -177,3 +177,6 @@ something is half-typed, and let a timer let go.
 with no window, activation, socket or session file (QAModes.swift). Use it, and look at the PNGs, before saying a
 board change is done; the same pattern is the way to see any other view that can be drawn from plain values.
 
+- **Never run a built Knife binary with anything but a known `--qa` mode (2026-12-25).** Any other argument, `--help` included, is ignored
+  and the whole app starts: it restores the saved tabs, resumes every agent a second time and clears this Mac's tab records in iCloud.
+  To inspect a build use `codesign`, `plutil` or `otool`; to test behaviour use `swift test` or `--qa <mode>`.
