@@ -21,6 +21,7 @@ import type {
   JobEvent,
   JobEventType,
   ManagedThread,
+  OpenQuestion,
   OperatingMode,
   RuntimeKind,
 } from "../types.js";
@@ -659,6 +660,23 @@ export class JobService {
 
   private openMessages(goalId: string): JobMessage[] {
     return this.messages(goalId).filter((m) => m.status === "open");
+  }
+
+  /** For the snapshot. Messages about a decision are left out: the snapshot has the decision itself. */
+  openQuestions(): OpenQuestion[] {
+    return this.store.listUnfinishedJobs().flatMap((goal) =>
+      this.openMessages(goal.id)
+        .filter((m) => !m.decisionId)
+        .map((m) => ({
+          goalId: goal.id,
+          conversationId: goal.conversationId!,
+          messageId: m.id,
+          type: m.type === "approval" ? ("approval" as const) : ("question" as const),
+          text: m.title,
+          choices: m.choices,
+          exact: m.exact ?? null,
+        }))
+    );
   }
 
   /** Ends what is still open, and approvals that were given but never used. */

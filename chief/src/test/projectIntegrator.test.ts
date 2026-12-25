@@ -68,7 +68,7 @@ describe("Per-Project Chief: remote parity, file-overlap radar, and chief/integr
     );
   });
 
-  it("detects live sibling file overlaps across distinct worktrees of the same project", () => {
+  it("detects live sibling file overlaps across distinct worktrees of the same project", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "chief-overlap-"));
     const mainRepo = path.join(tmp, "platform");
     const wt1 = path.join(tmp, "wt-hearts");
@@ -93,7 +93,7 @@ describe("Per-Project Chief: remote parity, file-overlap radar, and chief/integr
     expect(info1.projectKey).toBe(info2.projectKey);
     expect(info1.mainRepoPath).toBe(info2.mainRepoPath);
 
-    const overlaps = detectSiblingFileOverlaps(
+    const overlaps = await detectSiblingFileOverlaps(
       [
         makeThread("t1", "Concept hearts", wt1, "chief/hearts"),
         makeThread("t2", "Annotate comments", wt2, "chief/comments"),
@@ -105,7 +105,7 @@ describe("Per-Project Chief: remote parity, file-overlap radar, and chief/integr
     expect(overlaps[0].threads.map((t) => t.id).sort()).toEqual(["t1", "t2"]);
 
     // Two threads in the SAME checkout must NOT produce self-overlaps
-    const sameCheckoutOverlaps = detectSiblingFileOverlaps(
+    const sameCheckoutOverlaps = await detectSiblingFileOverlaps(
       [
         makeThread("t1", "Tab 1", wt1, "chief/hearts"),
         makeThread("t1b", "Tab 2", wt1, "chief/hearts"),

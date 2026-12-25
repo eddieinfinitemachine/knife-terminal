@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import type { ManagedThread } from "../types.js";
 
 export interface RepoCheckoutInfo {
@@ -41,6 +42,8 @@ export interface CheckoutCollision {
   pausedThreads: ManagedThread[];
 }
 
+const execFileAsync = promisify(execFile);
+
 function runGit(cwd: string, args: string[], augmentedPath?: string): string | null {
   try {
     return execFileSync("git", args, {
@@ -55,13 +58,37 @@ function runGit(cwd: string, args: string[], augmentedPath?: string): string | n
   }
 }
 
+/** `git` without blocking the daemon: null when it fails. `--no-optional-locks`: a look must not get in an agent's way. */
+export async function runGitAsync(cwd: string, args: string[], augmentedPath?: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("git", ["--no-optional-locks", ...args], {
+      cwd,
+      encoding: "utf8",
+      timeout: 10_000,
+      maxBuffer: 16 * 1024 * 1024,
+      env: augmentedPath ? { ...process.env, PATH: augmentedPath } : process.env,
+    });
+    return stdout.trimEnd();
+  } catch {
+    return null;
+  }
+}
+
 export function resolveRepoCheckout(cwd: string | null, augmentedPath?: string): RepoCheckoutInfo | null {
+  const steps = inspectCheckout(cwd);
+  let step = steps.next();
+  while (!step.done) step = steps.next(runGit(cwd!, step.value, augmentedPath));
+  return step.value;
+}
+
+/** The questions put to git, one at a time, so they can be asked with or without blocking. */
+function* inspectCheckout(cwd: string | null): Generator<string[], RepoCheckoutInfo | null, string | null> {
   if (!cwd || !fs.existsSync(cwd)) return null;
-  const topLevel = runGit(cwd, ["rev-parse", "--show-toplevel"], augmentedPath);
+  const topLevel = yield ["rev-parse", "--show-toplevel"];
   if (!topLevel) return null;
 
-  const gitDir = runGit(cwd, ["rev-parse", "--git-dir"], augmentedPath);
-  const commonDirRaw = runGit(cwd, ["rev-parse", "--git-common-dir"], augmentedPath);
+  const gitDir = yield ["rev-parse", "--git-dir"];
+  const commonDirRaw = yield ["rev-parse", "--git-common-dir"];
   const commonDirAbs = commonDirRaw ? path.resolve(cwd, commonDirRaw) : path.join(topLevel, ".git");
   const gitDirAbs = gitDir ? path.resolve(cwd, gitDir) : commonDirAbs;
   const commonDir = fs.existsSync(commonDirAbs) ? fs.realpathSync(commonDirAbs) : commonDirAbs;
@@ -69,17 +96,17 @@ export function resolveRepoCheckout(cwd: string | null, augmentedPath?: string):
   const isWorktree = resolvedGitDir !== commonDir;
 
   const branch =
-    runGit(cwd, ["symbolic-ref", "--short", "HEAD"], augmentedPath) ||
-    runGit(cwd, ["rev-parse", "--short", "HEAD"], augmentedPath) ||
+    (yield ["symbolic-ref", "--short", "HEAD"]) ||
+    (yield ["rev-parse", "--short", "HEAD"]) ||
     "HEAD";
-  const headSha = runGit(cwd, ["rev-parse", "HEAD"], augmentedPath);
+  const headSha = yield ["rev-parse", "HEAD"];
 
-  const originHead = runGit(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], augmentedPath);
+  const originHead = yield ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"];
   const baseRef = originHead ? originHead.replace(/^origin\//, "") : branch;
 
   const realTop = fs.realpathSync(topLevel);
   const mainRepoPath = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : realTop;
-  const originUrl = runGit(cwd, ["remote", "get-url", "origin"], augmentedPath);
+  const originUrl = yield ["remote", "get-url", "origin"];
   const normalizedRemote = originUrl ? normalizeGitRemote(originUrl) : null;
   const projectKey = normalizedRemote ?? mainRepoPath;
   const projectName = path.basename(projectKey);
@@ -95,6 +122,42 @@ export function resolveRepoCheckout(cwd: string | null, augmentedPath?: string):
     baseRef,
     isWorktree,
   };
+}
+
+/**
+ * What each folder in use belongs to, looked up without blocking and kept for a few seconds. The tick asks this for
+ * every session it sees; asked one `execFileSync` at a time it froze the daemon, and its socket, for seconds.
+ */
+export class CheckoutCache {
+  private readonly known = new Map<string, { at: number; info: RepoCheckoutInfo | null }>();
+  private readonly augmentedPath?: string;
+  private readonly ttlMs: number;
+
+  constructor(augmentedPath?: string, ttlMs = 30_000) {
+    this.augmentedPath = augmentedPath;
+    this.ttlMs = ttlMs;
+  }
+
+  get(cwd: string | null): RepoCheckoutInfo | null {
+    return (cwd && this.known.get(cwd)?.info) || null;
+  }
+
+  /** Refreshes what is missing or old, a few folders at a time, and forgets folders nobody uses any more. */
+  async load(cwds: Iterable<string | null>): Promise<void> {
+    const wanted = new Set([...cwds].filter((c): c is string => Boolean(c)));
+    for (const cwd of this.known.keys()) if (!wanted.has(cwd)) this.known.delete(cwd);
+    const now = Date.now();
+    const old = [...wanted].filter((c) => now - (this.known.get(c)?.at ?? -Infinity) >= this.ttlMs);
+    const worker = async () => {
+      for (let cwd = old.pop(); cwd !== undefined; cwd = old.pop()) {
+        const steps = inspectCheckout(cwd);
+        let step = steps.next();
+        while (!step.done) step = steps.next(await runGitAsync(cwd, step.value, this.augmentedPath));
+        this.known.set(cwd, { at: now, info: step.value });
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+  }
 }
 
 const ACTIVE_COLLISION_STATES = new Set(["working", "waiting_approval", "waiting_input", "stalled"]);
