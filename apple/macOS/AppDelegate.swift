@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
         AppModel.shared.theme.apply()
+        DockIcon.apply()
         AppModel.shared.start()
     }
 
@@ -68,10 +69,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if !Instance.isSecondary { // the second app is built from source (make install-mac-2), not from the appcast
             appMenu.addItem(withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = updaterController
         }
+        appMenu.addItem(withTitle: "Changelog", action: #selector(showChangelog), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Typography…", action: #selector(toggleTypePanel), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Make Default Terminal…", action: #selector(setDefault), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Install Claude Code Alert Hooks…", action: #selector(installHooks), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
+        let create = appMenu.addItem(withTitle: "New Project…", action: #selector(newProject), keyEquivalent: "n")
+        create.keyEquivalentModifierMask = [.command, .shift]; create.target = self
+        let pull = appMenu.addItem(withTitle: "Pull Project from GitHub…", action: #selector(pullProject), keyEquivalent: "o")
+        pull.keyEquivalentModifierMask = [.command, .shift]; pull.target = self
         appMenu.addItem(withTitle: "New Project from Folder…", action: #selector(adoptFolder), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Knife Terminal", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -207,14 +215,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private var front: KnifeWindowController? { AppModel.shared.frontWindow() }
-    @objc private func adoptFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false
-        panel.prompt = "Make Project"
-        panel.message = "git init + private GitHub repo (via gh), then open with Claude"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        AppModel.shared.adoptFolder(url.path)
-    }
+    @objc private func showChangelog() { ChangelogWindow.shared.show() }
+    @objc private func newProject() { NewProject.ask(.create) }
+    @objc private func pullProject() { NewProject.ask(.pull) }
+    @objc private func adoptFolder() { NewProject.pickFolder() }
 
     @objc private func newTab() { openTab(KnifeWindowController.autoClaude ? .claude : nil) }
     @objc private func newAgyTab() { openTab(.agy) }
@@ -249,6 +253,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     @objc private func toggleGitPanel() {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "gitPanel"), forKey: "gitPanel")
+    }
+    @objc private func toggleTypePanel() {
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "typePanel"), forKey: "typePanel")
     }
     @objc private func toggleUsagePanel() {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "usagePanel"), forKey: "usagePanel")

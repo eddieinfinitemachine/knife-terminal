@@ -821,6 +821,19 @@ struct ZachTierHeaderRow: View {
     }
 }
 
+/// A folder's emoji or the SF Symbol for it (Settings › Appearance).
+struct FolderIcon: View {
+    let emoji: String
+    @AppStorage(FolderIcons.key) private var icons = FolderIcons.emoji
+
+    var body: some View {
+        switch icons {
+        case .emoji: Text(emoji)
+        case .symbols: Image(systemName: Emoji.symbol(for: emoji))
+        }
+    }
+}
+
 // ─── Nested Repo Group Header ("🔪 knife-terminal 1  +") ───
 
 struct ZachRepoHeaderRow: View {
@@ -844,7 +857,7 @@ struct ZachRepoHeaderRow: View {
             HStack(spacing: 0) {
                 Button(action: onToggle) {
                     HStack(spacing: 7) {
-                        Text(group.emoji)
+                        FolderIcon(emoji: group.emoji)
                             .font(.system(size: 14))
                             .frame(width: 20, alignment: .center)
                             .accessibilityHidden(true)
@@ -1103,7 +1116,7 @@ struct ProjectRow: View {
 
     private var rowLabel: some View {
         HStack(spacing: 10) {
-            Text(Emoji.forPath(project.path))
+            FolderIcon(emoji: Emoji.forPath(project.path))
                 .font(.system(size: 15))
                 .frame(width: 20, alignment: .center)
                 .accessibilityHidden(true)
@@ -1336,6 +1349,8 @@ struct SettingsSyncSheet: View {
     let palette: KnifePalette
     @EnvironmentObject var store: MirrorStore
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(FolderIcons.key) private var folderIcons = FolderIcons.emoji
+    @AppStorage(AppIconChoice.key) private var appIcon = AppIconChoice.standard
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -1355,6 +1370,16 @@ struct SettingsSyncSheet: View {
                     Text("Notifications")
                 } footer: {
                     Text("When on, Knife sends a push notification when an agent asks a question or waits for permission. Silent background mirroring always stays active.")
+                }
+
+                Section("Appearance") {
+                    Picker("Folder Icons", selection: $folderIcons) {
+                        ForEach(FolderIcons.allCases, id: \.self) { Text($0.name) }
+                    }
+                    Picker("App Icon", selection: $appIcon) {
+                        ForEach(AppIconChoice.allCases, id: \.self) { Text($0.name) }
+                    }
+                    .onChange(of: appIcon) { _, icon in UIApplication.shared.setAlternateIconName(icon.asset) }
                 }
 
                 Section("Sync Status") {

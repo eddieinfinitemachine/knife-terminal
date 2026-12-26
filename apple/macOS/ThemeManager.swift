@@ -113,12 +113,12 @@ final class ThemeManager: ObservableObject {
         terminal.greyLiftFg = (lift.r, lift.g, lift.b)
         terminal.installColors(t.ansi.map { SwiftTerm.Color(red8: UInt16($0.r), green8: UInt16($0.g), blue8: UInt16($0.b)) })
         terminal.nativeBackgroundColor = nsColor(t.background)
-        terminal.nativeForegroundColor = nsColor(t.foreground)
+        terminal.nativeForegroundColor = Typography.shared.termColor(dark: isDark) ?? nsColor(t.foreground)
         terminal.caretColor = nsColor(t.cursor)
         terminal.selectedTextBackgroundColor = terminal.findBarVisible ? findHighlight : selectionTint
         // A new font re-fits the grid and resizes the pty (and soft-resets the terminal and drops the
         // selection), so only on a real change — not on every theme flip.
-        let font = Self.termFont(size: textSize + CGFloat(user.termFontDelta), preferred: user.termFont)
+        let font = Typography.shared.termFont(size: textSize + CGFloat(user.termFontDelta), styleFont: user.termFont)
         if terminal.font != font {
             terminal.font = font
             terminal.scheduleLinkScan() // link underlines sit on the old grid until rescanned

@@ -31,6 +31,11 @@ struct ZachLabel<Trailing: View>: View {
     var scale: CGFloat = 1          // the board's text scale (View › Bigger Text); the sidebar's is 1
     @ViewBuilder var trailing: () -> Trailing
     @ObservedObject private var theme = AppModel.shared.theme
+    @Environment(\.inSidebar) private var inSidebar
+
+    private func type(_ size: CGFloat, bold: Bool = false) -> Font {
+        inSidebar ? Typography.shared.sidebar(size, bold: bold) : ui(size, bold: bold)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -42,21 +47,21 @@ struct ZachLabel<Trailing: View>: View {
                 if let number {
                     // "01  ·" before a plain title; "03 ▸" before a foldable one
                     Text(String(format: "%02d", number) + (folded == nil ? "\u{a0}\u{a0}·" : ""))
-                        .foregroundStyle(theme.faint)
+                        .foregroundStyle(inSidebar ? Typography.shared.detailInk(theme.faint) : theme.faint)
                         .padding(.trailing, folded == nil ? 8 : 6)
                 }
                 if let folded {
-                    Text(folded ? "▸" : "▾").font(ui(8 * scale)).foregroundStyle(theme.faint).padding(.trailing, 8)
+                    Text(folded ? "▸" : "▾").font(type(8 * scale)).foregroundStyle(inSidebar ? Typography.shared.detailInk(theme.faint) : theme.faint).padding(.trailing, 8)
                 }
                 Text(heading ? title : title.uppercased())
                     .tracking(heading ? 0 : 0.8)
                     .foregroundStyle(.primary)
                     .lineLimit(1).truncationMode(.tail)
-                if let count { Text(count).foregroundStyle(theme.faint).padding(.leading, 6) }
+                if let count { Text(count).foregroundStyle(inSidebar ? Typography.shared.detailInk(theme.faint) : theme.faint).padding(.leading, 6) }
                 Spacer(minLength: 0)
                 trailing()
             }
-            .font(heading ? ui(13 * scale, bold: true) : ui(10 * scale))
+            .font(heading ? type(13 * scale, bold: true) : type(10 * scale))
         }
         .padding(.horizontal, 12)
         .padding(.top, top)
@@ -144,7 +149,7 @@ struct ZachHeaderDot: View {
 }
 
 /// One line (wrapping) at the top of the sidebar: what each dot means.
-struct ZachDotKey: View {
+struct ZachDotKey: View, SidebarType {
     @ObservedObject private var theme = AppModel.shared.theme
 
     var body: some View {
@@ -156,7 +161,7 @@ struct ZachDotKey: View {
             item(ZachDot(dot: .dormant, key: true), "old")
         }
         .font(ui(9.5))
-        .foregroundStyle(theme.faint)
+        .foregroundStyle(detailInk(theme.faint))
         .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .help("sidebar dots — idle · working (the agent or its sub-agents) · input needed · background: a shell command · old: untouched for a day")
@@ -223,7 +228,7 @@ struct ZachFlow: Layout {
 /// the dot in a fixed right-hand column. The word says whose move it is, which the dot alone left
 /// to memory; no emoji (the repo header has it). inkActive: the active row is a solid ink bar with
 /// paper text. Without zachDots the column holds the house dot.
-struct ZachTabRow: View {
+struct ZachTabRow: View, SidebarType {
     @ObservedObject var tab: TabModel
     @ObservedObject var theme = AppModel.shared.theme
     let active: Bool
@@ -243,7 +248,7 @@ struct ZachTabRow: View {
         HStack(spacing: 6) {
             Button(action: close) {
                 Text("×").font(ui(user.chromeSizes ? 13 : 11))
-                    .foregroundStyle(ink ? paper : active ? AnyShapeStyle(.primary) : theme.faint)
+                    .foregroundStyle(ink ? paper : active ? AnyShapeStyle(.primary) : detailInk(theme.faint))
             }
             .buttonStyle(.plain)
             .opacity(active || hovering ? 1 : 0) // always laid out: nothing shifts when it shows
@@ -251,16 +256,16 @@ struct ZachTabRow: View {
             statusWord(size: small, ink: ink, paper: paper)
             if dormant, let last = tab.lastActivity {
                 Text(RecentChats.age(last)).font(ui(small))
-                    .foregroundStyle(ink ? paper : theme.faint)
+                    .foregroundStyle(ink ? paper : detailInk(theme.faint))
             }
             if tab.opts.guest != nil {
-                Text(tab.opts.machine ?? "shared").font(mono(9)).foregroundStyle(ink ? paper : AnyShapeStyle(.secondary))
+                Text(tab.opts.machine ?? "shared").font(mono(9)).foregroundStyle(ink ? paper : labelInk())
             }
             Spacer(minLength: 0)
             Text(name)
                 .font(ui(user.chromeSizes ? 13 : 11, bold: active && !user.chromeSizes))
                 .lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(ink ? paper : active ? theme.tabActive : theme.tabInactive)
+                .foregroundStyle(ink ? paper : active ? theme.tabActive : labelInk(theme.tabInactive))
             ZachDotColumn {
                 if user.zachDots {
                     ZachDot(dot: tab.zachDot(dormant: dormant), on: ink ? ZachInk.paper(dark: theme.isDark) : nil)
@@ -272,7 +277,7 @@ struct ZachTabRow: View {
         }
         .fixedSize(horizontal: false, vertical: true) // the status word's frame stretches to the row's height, no taller
         .padding(.horizontal, 12).padding(.vertical, 4)
-        .background(ink ? ZachInk.ink(dark: theme.isDark) : active ? Color.primary.opacity(0.16) : Color.clear)
+        .background(ink ? ZachInk.ink(dark: theme.isDark) : active ? Typography.shared.sidebarSelection() : Color.clear)
         .overlay(alignment: .leading) {
             if active && !ink { Rectangle().fill(theme.accentColor).frame(width: 3) }
         }
@@ -295,7 +300,7 @@ struct ZachTabRow: View {
         let width = WorkStatusWord.width(size: size)
         return Button { pick() } label: {
             Text(s.rawValue).font(ui(size))
-                .foregroundStyle(ink ? paper : loud ? theme.tabActive : theme.muted)
+                .foregroundStyle(ink ? paper : loud ? theme.tabActive : labelInk(theme.muted))
                 .lineLimit(1).fixedSize()
                 .frame(width: width, alignment: .leading)
                 .frame(minWidth: 28, maxHeight: .infinity, alignment: .leading)
@@ -328,10 +333,9 @@ enum WorkStatusWord {
     private static var widths: [String: CGFloat] = [:]
 
     static func width(size: CGFloat) -> CGFloat {
-        let name = AppModel.shared.theme.user.chromeFont?.regular ?? "HelveticaNowText-Regular"
-        let key = "\(name)|\(size)"
+        let font = Typography.shared.sidebarNSFont(size)
+        let key = "\(font.fontName)|\(font.pointSize)"
         if let w = widths[key] { return w }
-        let font = NSFont(name: name, size: size) ?? .systemFont(ofSize: size)
         // + 2: SwiftUI set "working" a point wider than AppKit measures it
         let w = ceil(WorkStatus.allCases.map { ($0.rawValue as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0) + 2
         widths[key] = w

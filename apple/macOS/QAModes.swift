@@ -16,6 +16,10 @@ import KnifeKit
 //   Knife Terminal --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach
 //   Knife Terminal --qa usage <out.png> [--live] [--width N] [--dark|--light] [--scale S]
 //   Knife Terminal --qa recap <transcript.jsonl>
+//   Knife Terminal --qa new-project <out.png> [--live] [--query Q] [--dark|--light]   (the sidebar button and both sheets)
+//   Knife Terminal --qa type <out.png> [--custom] [--contrast] [--emoji] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
+//   Knife Terminal --qa changelog <out.png> [--person NAME] [--dark|--light]   (this build's own history)
+//   Knife Terminal --qa sticky <out.png> [--replay raw.bytes --prompt "text"] [--width N] [--height N] [--dark|--light]   (the pinned prompt; clicks it too)
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
 //   Knife Terminal --qa chief-bridge   (a phone, two Macs and two stand-in Chiefs, in memory: no iCloud, no daemon)
 
@@ -33,9 +37,13 @@ enum QAModes {
         case "usage"?: exit(usage(Array(rest.dropFirst())))
         case "recap"?: exit(recap(Array(rest.dropFirst())))
         case "agy-titles"?: exit(AgyTitles.qa())
+        case "type"?: exit(typography(Array(rest.dropFirst())))
+        case "changelog"?: exit(changelog(Array(rest.dropFirst())))
+        case "sticky"?: exit(sticky(Array(rest.dropFirst())))
+        case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         case "chief-bridge"?: exit(chiefBridge())
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa agy-titles\n       --qa chief-bridge")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge")
             exit(2)
         }
     }
@@ -211,6 +219,282 @@ enum QAModes {
         let code = snapshot(host, size: size, to: out, label: "qa rows")
         for (t, _, _) in rows { t.terminate() }
         return code
+    }
+
+    // ─── typography ───
+
+    /// This Mac's project list, fixture tab rows, a terminal and the panel. `--custom` tries settings on
+    /// (never saved); -textSize N and -userStyle S as arguments set the rest.
+    private static func typography(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa type: give an output .png path"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let theme = AppModel.shared.theme, type = Typography.shared
+        type.saves = false
+        func tab(_ id: Int, _ dir: String) -> TabModel {
+            TabModel(id: 990_100 + id, opts: TabOptions(cwd: "/tmp/knife-qa/" + dir, title: dir, lastActivity: Date()))
+        }
+        let tabs = [tab(1, "email-tool"), tab(2, "whop-pos"), tab(3, "rocket-site"), tab(4, "robot")]
+        defer { for t in tabs { t.terminate() } }
+        tabs[0].status = .needsInput; tabs[1].working = true; tabs[2].context = "fix the footer"
+        var p = Typography.Prefs()
+        if args.contains("--custom") {
+            p.sidebarFont = "Georgia"; p.sidebarScale = 16.0 / 11; p.sidebarDark = "#FFB454"; p.sidebarLight = "#7A3E00"
+            p.termFont = "Menlo"; p.termDark = "#7CFC9A"; p.termLight = "#00521B"
+            p.iconTint = "Teal"
+            p.iconTints = [Typography.iconKey(tabs[0].opts.cwd): "Red", Typography.iconKey(tabs[1].opts.cwd): "#FF00FF"]
+        }
+        if args.contains("--contrast") {
+            p.sidebarLabels = 1; p.sidebarDetails = 0.8; p.sidebarLines = 0.5; p.sidebarSelection = 0.35
+        }
+        type.prefs = p
+        // volatile, like prefs: never written to the app's own settings
+        UserDefaults.standard.setVolatileDomain([FolderIcons.key: args.contains("--emoji") ? "emoji" : "symbols"], forName: UserDefaults.argumentDomain)
+        for icon in AppIconChoice.allCases {
+            print("qa type: app icon \(icon.name): \(icon.asset.map { NSImage(named: $0).map { "\($0.size)" } ?? "MISSING" } ?? "built in")")
+        }
+        let term = tabs[3].view
+        theme.style(terminal: term)
+        print("qa type: terminal \(term.font.fontName) \(term.font.pointSize) pt, text \(term.nativeForegroundColor.hex ?? "?"), dark \(theme.isDark)")
+        print("qa type: \(Typography.families.count) fonts, \(Typography.monoFamilies.count) fixed-width")
+        let controller = KnifeWindowController(bounds: NSRect(x: 0, y: 0, width: 400, height: 300))
+        var opened: Int?
+        let content = HStack(alignment: .top, spacing: 0) {
+            SidebarView(controller: controller).frame(width: 300)
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.offset) { i, t in
+                    TabRow(tab: t, active: i == 2, activate: { opened = i }, close: {}, rename: {})
+                        .onDrag { NSItemProvider(object: "qa" as NSString) }
+                        .contextMenu { Button("Rename…") {}; IconColorMenu(path: t.opts.cwd, name: t.title) }
+                }
+                QATerminal(view: term).frame(height: 200).padding(8)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 38).frame(width: 420)
+            .modifier(SidebarInk())
+            Divider()
+            TypographyPanel().frame(width: 280)
+        }
+        .frame(height: 640)
+        .background(Color(nsColor: theme.nsColor(theme.current.background)))
+        let host = NSHostingView(rootView: content)
+        term.feed(text: "\u{1b}[2J\u{1b}[Hjoseph@mac ~ % ls\r\nREADME.md  apple  docs\r\n\u{1b}[31mred stays red\u{1b}[0m\r\n")
+        let code = snapshot(host, size: NSSize(width: 1002, height: 640), to: out, label: "qa type")
+        guard args.contains("--clicks"), code == 0, let window = host.window else { return code }
+
+        // The first row's icon and its title, as the pointer would find them.
+        func event(_ kind: NSEvent.EventType, x: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 640 - 50), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        func menu(x: CGFloat) -> NSMenu? {
+            let e = event(.rightMouseDown, x: x)
+            let m = host.hitTest(e.locationInWindow)?.menu(for: e) ?? host.menu(for: e)
+            m?.update()
+            return m
+        }
+        let onIcon = menu(x: 332), onTitle = menu(x: 380)
+        print("qa type: right-click on the icon: \(onIcon?.items.map(\.title) ?? [])")
+        print("qa type: right-click on the title: \(onTitle?.items.map(\.title) ?? [])")
+        if let i = onIcon?.items.firstIndex(where: { $0.title == "Green" }) {
+            onIcon?.performActionForItem(at: i)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+        print("qa type: after Green: \(type.prefs.iconTints?[Typography.iconKey(tabs[0].opts.cwd)] ?? "none")")
+        // Clicks only land in a window that's up, so it goes up far off every screen. One click a run: AppKit
+        // swallows a second made-up one.
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        NSApp.postEvent(event(.leftMouseUp, x: 332), atStart: false) // a drag source waits for it in the queue
+        NSApp.sendEvent(event(.leftMouseDown, x: 332))
+        let end = Date().addingTimeInterval(1)
+        while Date() < end {
+            if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+        }
+        print("qa type: a left click on the icon opened row \(opened.map(String.init) ?? "none")")
+        return code
+    }
+
+    private struct QATerminal: NSViewRepresentable {
+        let view: KnifeTermView
+        func makeNSView(context: Context) -> KnifeTermView { view }
+        func updateNSView(_ v: KnifeTermView, context: Context) {}
+    }
+
+    // ─── changelog ───
+
+    private static func changelog(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa changelog: give an output .png path"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let log = ChangelogWindow.bundled()
+        for p in log.people { print("qa changelog: \(p.name) \(p.changes.count)") }
+        let size = NSSize(width: 620, height: 680)
+        return snapshot(NSHostingView(rootView: ChangelogView(log: log, person: value("--person", in: args))
+            .frame(width: size.width, height: size.height)), size: size, to: out, label: "qa changelog")
+    }
+
+    // ─── the pinned prompt ───
+
+    private final class OffScreenWindow: NSWindow {
+        override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r } // else AppKit brings it onto a screen
+    }
+
+    /// The app's own window and layout with one terminal in it, off every screen. `--replay` feeds what a real
+    /// `claude` wrote to a pty of the printed size. Without it, frames shaped like Claude Code's: the prompt on
+    /// screen, pushed off, then a click on the strip answered the way Claude Code answers its paging keys.
+    private static func sticky(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa sticky: give an output .png path"); return 2 }
+        let size = NSSize(width: value("--width", in: args).flatMap(Double.init) ?? 1000,
+                          height: value("--height", in: args).flatMap(Double.init) ?? 420)
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let rails = PromptRails.shared
+        let tab = TabModel(id: 990_200, opts: TabOptions(cwd: "/tmp", title: "sticky", lastActivity: Date()))
+        defer { tab.terminate() }
+        let view = tab.view, controller = KnifeWindowController(bounds: NSRect(origin: .zero, size: size))
+        var sent: [String] = [], onSend: ((String) -> Void)?
+        view.remoteSend = { let s = String(decoding: $0, as: UTF8.self); sent.append(s); onSend?(s) } // nothing reaches the shell
+        AppModel.shared.theme.style(terminal: view)
+        controller.tabs = [tab]; controller.activeId = tab.id
+        let window = OffScreenWindow( // styled like the app's (WindowController)
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.appearance = NSApp.appearance
+        guard let host = controller.window?.contentView else { return 1 } // the app's whole ContentView
+        controller.window?.contentView = nil
+        controller.window = window
+        window.contentView = host
+        window.setFrame(NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size), display: true)
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        func settle(_ s: Double = 0.6) {
+            let end = Date().addingTimeInterval(s)
+            while Date() < end {
+                if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.03), inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+            }
+        }
+        func shoot(_ path: String) {
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+            if let ctx = NSGraphicsContext(bitmapImageRep: rep) { // the terminal's own background is its layer's: not in the picture
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                view.nativeBackgroundColor.setFill(); host.bounds.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            print("qa sticky: wrote \(path)")
+        }
+        settle(1)
+        let t = view.getTerminal()
+        print("qa sticky: terminal \(t.cols)×\(t.rows)")
+        if let path = value("--replay", in: args) {
+            guard let raw = FileManager.default.contents(atPath: path) else { print("qa sticky: can’t read \(path)"); return 1 }
+            view.feed(byteArray: [UInt8](raw)[...])
+            view.scheduleLinkScan()
+            settle()
+            rails.take([RailPrompt(id: "p", text: value("--prompt", in: args) ?? "the last prompt")], for: tab)
+            settle()
+            print("qa sticky: pinned \(view.promptPosition.offTop), fullscreen \(t.isCurrentBufferAlternate)")
+            shoot(out)
+            return 0
+        }
+
+        let prompt = "i want you to 'stick' my last query to the top of knife window when the command line responses push it off screen, and keep it to two lines at most even when what I typed runs on for a good deal longer than that does, like this one"
+        let rule = String(repeating: "─", count: t.cols), body = t.rows - 4
+        func draw(_ rows: [String]) {
+            let all = (rows + Array(repeating: "", count: max(0, body - rows.count))).prefix(body) + [rule, "❯ ", rule, "  ⏵⏵ auto mode on"]
+            view.feed(text: "\u{1b}[?1049h\u{1b}[H" + all.map { String($0.prefix(t.cols)) + "\u{1b}[K" }.joined(separator: "\r\n") + "\u{1b}[\(body + 2);3H")
+            view.scheduleLinkScan()
+        }
+        let reply = (1...60).map { "  line \($0) of the reply" }
+        var ok = true
+        func expect(_ what: String, _ pass: Bool) { print("qa sticky: \(pass ? "ok  " : "FAIL") \(what)"); ok = ok && pass }
+
+        draw(["❯ " + prompt, "", "⏺ On it."]); settle()
+        rails.take([RailPrompt(id: "p", text: prompt)], for: tab); settle()
+        expect("not pinned while it's on screen", !view.promptPosition.offTop)
+        shoot(out.replacingOccurrences(of: ".png", with: "-before.png"))
+        draw(Array(reply.suffix(body))); settle()
+        expect("pinned once it's pushed off", view.promptPosition.offTop)
+        rails.take([RailPrompt(id: "p", text: prompt)], for: tab); settle() // the refresh found no claude here and cleared it
+        shoot(out)
+
+        let find = NSMenuItem(); find.tag = NSTextFinder.Action.showFindInterface.rawValue
+        view.performTextFinderAction(find); settle(0.3)
+        expect("out of the find bar's way", view.findBarVisible && !view.promptPosition.offTop)
+        find.tag = NSTextFinder.Action.hideFindInterface.rawValue
+        view.performTextFinderAction(find); settle(0.3)
+        rails.take([RailPrompt(id: "p", text: prompt)], for: tab); settle()
+        expect("and back after", !view.findBarVisible && view.promptPosition.offTop)
+
+        // Claude Code answers PgUp with its own pinned row first, then the prompt itself
+        var page = 0
+        onSend = { s in
+            guard s == "\u{1b}[5~" else { return }
+            page += 1
+            draw(page < 3 ? ["❯ " + prompt] + reply.prefix(body - 1) : ["", "✻ Brewed", "", "❯ " + prompt, ""] + reply.prefix(body - 5))
+        }
+        let depth = value("--depth", in: args).flatMap(Double.init) ?? 10 // from the top: 10 is under the titlebar, 40 is clear of it
+        print("qa sticky: strip \(view.promptPosition.stripHeight) pt, clicking \(depth) pt down")
+        func event(_ kind: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: NSPoint(x: host.bounds.width / 2, y: host.bounds.height - depth), modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                               eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        NSApp.postEvent(event(.leftMouseUp), atStart: false) // queued first, as in `type --clicks`
+        NSApp.sendEvent(event(.leftMouseDown))
+        settle(1.6)
+        expect("a click pages up to it", sent.first == "\u{1b}[1;5F" && page == 3)
+        expect("and lights its own row", view.selection.active && view.selection.start.row == 3)
+        expect("then it isn't pinned", !view.promptPosition.offTop)
+        return ok ? 0 : 1
+    }
+
+    // ─── new project ───
+
+    /// The sidebar's button and both sheets. `--live` reads the team's repos with the real `gh` call
+    /// (run it under a Finder app's environment) and prints what a click on the first would type; nothing is cloned.
+    private static func newProject(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa new-project: give an output .png path"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let query = value("--query", in: args) ?? ""
+        var repos = [TeamRepo(fullName: "acme/crm", description: "Customers, orders and test rides"),
+                     TeamRepo(fullName: "acme/web", description: "The public site, with a description long enough that it has to be cut off at the end of the row"),
+                     TeamRepo(fullName: "sam/notes")]
+        var here: Set<String> = ["acme/web"], problem: String? = args.contains("--problem") ? "couldn’t read acme" : nil
+        if args.contains("--live") {
+            final class Box: @unchecked Sendable { var got: TeamRepoStore.Loaded? }
+            let box = Box(), start = Date()
+            Task.detached { let got = await TeamRepoStore.load(); await MainActor.run { box.got = got } }
+            while box.got == nil, Date().timeIntervalSince(start) < 60 { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+            guard let got = box.got else { print("qa new-project: no answer in 60 s"); return 1 }
+            let took = Date().timeIntervalSince(start), checkouts = NewProject.checkouts()
+            repos = got.repos; problem = got.problem; here = Set(checkouts.keys)
+            print(String(format: "qa new-project: %d repos in %.1f s, problem: %@", repos.count, took, problem ?? "none"))
+            print("qa new-project: owners \(Set(repos.map(\.owner)).sorted())")
+            for r in repos where here.contains(r.id) { print("qa new-project: here \(r.fullName) → \(checkouts[r.id] ?? "")") }
+            if let r = TeamRepo.matching(query, in: repos).first {
+                print("qa new-project: first \(r.fullName): " + (checkouts[r.id].map { "opens \($0)" }
+                    ?? NewProject.destination(for: r, in: NewProject.root).map { NewProject.cloneCommand(r, to: $0, then: ClaudeAccounts.shared.launchCommand()) } ?? "no free folder"))
+            }
+        }
+        let content = VStack(alignment: .leading, spacing: 16) {
+            NewProjectButton()
+            CreateProjectView(create: { _ in nil }, close: {}, typed: "My new thing").border(Color.primary.opacity(0.2))
+            PullProjectView(repos: repos, loading: false, problem: problem, here: here, retry: {}, pull: { _ in nil }, close: {}, query: query)
+                .border(Color.primary.opacity(0.2))
+        }
+        .padding(16)
+        .background(Color(nsColor: .windowBackgroundColor))
+        let host = NSHostingView(rootView: content)
+        return snapshot(host, size: host.fittingSize, to: out, label: "qa new-project")
     }
 
     // ─── usage ───

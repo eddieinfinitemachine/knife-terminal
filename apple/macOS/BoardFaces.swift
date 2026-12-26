@@ -13,6 +13,7 @@ struct BoardItem: Identifiable, Equatable {
 
     var id: Int                     // the tab's
     var emoji: String
+    var folder: String? = nil       // whose icon color it takes
     var title: String
     var context: String?
     var agent: String               // "claude" | "codex"
@@ -227,7 +228,7 @@ struct SessionCardFace: View {
             HStack(spacing: 6) {
                 PulseDot(color: item.attention ? theme.attentionColor : (item.working ? theme.accentColor : .clear),
                          size: 6, pulsing: item.working && !item.attention)
-                Text(item.emoji).font(.system(size: 12 * scale))
+                FolderSymbol(emoji: item.emoji, path: item.folder, size: 12 * scale, name: item.title)
                 (Text(item.title) + Text(item.context.map { " | " + $0 } ?? "").foregroundColor(.secondary))
                     .font(f(12, bold: true)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 8)

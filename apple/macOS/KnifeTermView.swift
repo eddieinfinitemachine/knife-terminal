@@ -48,6 +48,7 @@ final class KnifeTermView: LocalProcessTerminalView {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.findBarVisible = !hidden
+                self.placePrompt() // the strip would cover the bar
                 let theme = AppModel.shared.theme
                 self.selectedTextBackgroundColor = hidden ? theme.selectionTint : theme.findHighlight
                 self.needsDisplay = true
@@ -303,10 +304,12 @@ final class KnifeTermView: LocalProcessTerminalView {
     private var lastOpenedEventTimestamp: TimeInterval = -1
 
     private func installMouseMonitor() {
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
             guard let self, event.window === self.window else { return event }
             let p = self.convert(event.locationInWindow, from: nil)
             guard self.bounds.contains(p) else { return event }
+            if self.stripMouse(event, at: p) { return nil }
+            if event.type == .leftMouseDragged { return event }
             if event.type == .leftMouseDown {
                 self.downPoint = p
                 self.inputMouseDown()
@@ -336,6 +339,28 @@ final class KnifeTermView: LocalProcessTerminalView {
         if let m = keyMonitor { NSEvent.removeMonitor(m) }
         if let m = mouseMonitor { NSEvent.removeMonitor(m) }
     }
+
+    /// The pinned prompt's mouse. Handled here, before the window sees it: the strip lies under the titlebar,
+    /// where a view can't count on its clicks, and over a row whose link a click must not open. A click goes to
+    /// the prompt; a drag moves the window, as it does on the rest of the titlebar.
+    private func stripMouse(_ event: NSEvent, at p: NSPoint) -> Bool {
+        switch event.type {
+        case .leftMouseDown:
+            stripPressed = p.y > bounds.height - promptPosition.stripHeight && p.x < bounds.width - PromptRail.width
+            if stripPressed { downPoint = p }
+            return stripPressed
+        case .leftMouseDragged:
+            guard stripPressed else { return false }
+            if hypot(p.x - downPoint.x, p.y - downPoint.y) > 3 { stripPressed = false; window?.performDrag(with: event) }
+            return true
+        default:
+            guard stripPressed else { return false }
+            stripPressed = false
+            promptPosition.onClick?()
+            return true
+        }
+    }
+    private var stripPressed = false
 
     override func send(source: TerminalView, data: ArraySlice<UInt8>) {
         // Focus in/out reports, mouse events, and query responses arrive here
@@ -633,7 +658,32 @@ final class KnifeTermView: LocalProcessTerminalView {
             guard let self else { return }
             self.linkScanPending = false
             self.rescanLinks()
+            self.placePrompt()
         }
+    }
+
+    // ─── Your latest prompt, for the strip that pins it (StickyPromptStrip) ───
+
+    /// Its own object, so a scroll redraws the strip and nothing else.
+    final class PromptPosition: ObservableObject {
+        @Published fileprivate(set) var offTop = false
+        var stripHeight: CGFloat = 0 // what the strip covers just now; 0 when it isn't up
+        var onClick: (() -> Void)?
+    }
+    let promptPosition = PromptPosition()
+    var latestPrompt: String? // from the transcript (PromptRails)
+
+    /// Runs with the link scan: after output, a scroll, a resize, and when the tab comes forward.
+    func placePrompt() {
+        let t = getTerminal()
+        let base = t.buffer.totalLinesTrimmed
+        var lines: [BufferLine] = []
+        while let line = t.getScrollInvariantLine(row: base + lines.count) { lines.append(line) }
+        let off = !findBarVisible && StickyPrompt.isOffTop(count: lines.count, top: t.getTopVisibleRow(), live: max(0, lines.count - t.rows)..<lines.count,
+                                        latest: latestPrompt,
+                                        first: { lines[$0].count > 0 ? t.getCharacter(for: lines[$0][0]) : " " },
+                                        text: { lines[$0].translateToString(trimRight: true) })
+        if promptPosition.offTop != off { promptPosition.offTop = off }
     }
 
     // Resolving a token stats the disk (a relative path tries every ancestor of

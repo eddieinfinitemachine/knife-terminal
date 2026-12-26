@@ -4,7 +4,7 @@ import AppKit
 /// Sidebar sections under "+ new tab": prompts saved for everywhere, prompts kept to the active
 /// tab's repo (any clone or worktree of it), and the clipboard pile. A click puts the text where
 /// you're typing in the active tab without sending it, so you can add to it first.
-struct PromptSections: View {
+struct PromptSections: View, SidebarType {
     let controller: KnifeWindowController
     let repo: RepoKey?   // the active tab's; nil hides the repo section
     /// The zach style's numbered headers: the number the first one (prompts) gets; nil = house headers.
@@ -93,11 +93,11 @@ struct PromptSections: View {
                        number: firstNumber.map { $0 + 1 + (repo != nil ? 1 : 0) }) {
                     if firstNumber != nil {
                         Button(action: pile.clear) { Text("clear").font(ui(11)) }
-                            .buttonStyle(.plain).foregroundStyle(theme.faint)
+                            .buttonStyle(.plain).foregroundStyle(detailInk(theme.faint))
                             .help("empty the pile")
                     } else {
                         Button(action: pile.clear) { Text("clear").font(ui(10)) }
-                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .buttonStyle(.plain).foregroundStyle(labelInk())
                             .help("empty the pile")
                     }
                 }
@@ -141,9 +141,9 @@ struct PromptSections: View {
     private func houseHeader<Trailing: View>(_ title: String, fold: String, count: Int, help: String?,
                                              @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 4) {
-            Text(isCollapsed(fold) ? "▸" : "▾").foregroundStyle(.tertiary)
-            Text(title).foregroundStyle(.secondary).lineLimit(1)
-            if isCollapsed(fold), count > 0 { Text("\(count)").foregroundStyle(.tertiary) }
+            Text(isCollapsed(fold) ? "▸" : "▾").foregroundStyle(detailInk())
+            Text(title).foregroundStyle(labelInk()).lineLimit(1)
+            if isCollapsed(fold), count > 0 { Text("\(count)").foregroundStyle(detailInk()) }
             Spacer(minLength: 0)
             trailing()
         }
@@ -158,13 +158,13 @@ struct PromptSections: View {
 
     private func addButton(help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Text("+").font(ui(firstNumber != nil ? 15 : 12)) }
-            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .buttonStyle(.plain).foregroundStyle(labelInk())
             .help(help)
     }
 
     private func row(_ label: String, dim: Bool = false, help: String?, action: @escaping () -> Void) -> some View {
         Text(label).font(ui(theme.user.chromeSizes ? 12.5 : 11)).lineLimit(1).truncationMode(.tail)
-            .foregroundStyle(dim ? Color.secondary.opacity(0.6) : Color.primary)
+            .foregroundStyle(dim ? AnyShapeStyle(Typography.shared.sidebarTertiary) : AnyShapeStyle(.primary))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10).padding(.vertical, 3)
             .contentShape(Rectangle())

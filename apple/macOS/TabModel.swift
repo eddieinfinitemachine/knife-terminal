@@ -171,10 +171,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     /// process table (under a millisecond). A pgrep per tab is a subprocess per
     /// tab — far too slow for a timer, and the answers wouldn't share an instant.
     ///
-    /// Identification is by executable path, not process name: Claude Code renames
-    /// itself to its version, so the kernel reports "2.1.270" and only the path
-    /// (~/.local/share/claude/versions/2.1.270) still says what it is. agy keeps its name
-    /// (~/.local/bin/agy, checked against 1.5.15).
+    /// Identification is by executable path, not process name: see AgentProcess.
     nonisolated static func agentsByShell(_ shells: Set<pid_t>) -> [pid_t: String] {
         agentProcessesByShell(shells).mapValues(\.agent)
     }
@@ -211,10 +208,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         for item in infos {
             guard let sh = owningShell(item.parent), out[sh] == nil else { continue }
             let path = proc_pidpath(item.pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
-            let name = (path as NSString).lastPathComponent
-            if name == "claude" || path.contains("/claude/") { out[sh] = ("claude", item.pid) }
-            else if name == "codex" || path.contains("/codex/") { out[sh] = ("codex", item.pid) }
-            else if name == "agy" || comm(item.info) == "agy" { out[sh] = ("agy", item.pid) }
+            if let agent = AgentProcess.agent(path: path, startedAs: comm(item.info)) { out[sh] = (agent, item.pid) }
         }
         return out
     }
@@ -238,10 +232,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
             guard parentIn(parent) else { continue }
             var buf = [CChar](repeating: 0, count: 4096)
             let path = proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
-            let name = (path as NSString).lastPathComponent
-            if name == "claude" || path.contains("/claude/") { out.append((pid, parent, "claude")) }
-            else if name == "codex" || path.contains("/codex/") { out.append((pid, parent, "codex")) }
-            else if name == "agy" || comm(info) == "agy" { out.append((pid, parent, "agy")) }
+            if let agent = AgentProcess.agent(path: path, startedAs: comm(info)) { out.append((pid, parent, agent)) }
         }
         return out
     }
