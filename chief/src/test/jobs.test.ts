@@ -104,6 +104,8 @@ async function makeWorld(opts: { mode?: OperatingMode; waitMs?: number } = {}): 
   fs.mkdirSync(knifeDir, { recursive: true });
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, "claude"), FAKE_CLAUDE, { mode: 0o755 });
+  // `ps` as it is, or giving no answer while the file "busy" is there
+  fs.writeFileSync(path.join(bin, "ps"), `#!/bin/sh\n[ -e ${dir}/busy ] && exit 142\nexec /bin/ps "$@"\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, "script.json"), "[]");
   process.env.FAKE_HOME = dir;
   process.env.HOME_CLAUDE = path.join(dir, ".claude");
@@ -163,7 +165,7 @@ async function makeWorld(opts: { mode?: OperatingMode; waitMs?: number } = {}): 
     const orch = new ChiefOrchestrator({
       config, store: world.store, knife, adapters: [adapter], brain, spawnPollMs: 20, spawnMaxPolls: 200,
       nowFn: () => Date.now() + world.clock.skew,
-      jobs: { cli: [process.execPath, path.join(built, "dist", "cli.js")], pollMs: 40, waitMs: opts.waitMs ?? 20_000 },
+      jobs: { cli: [process.execPath, path.join(built, "dist", "cli.js")], pollMs: 40, waitMs: opts.waitMs ?? 20_000, ps: path.join(bin, "ps") },
     });
     world.orch = orch;
     server = new ChiefIpcServer(config.socketPath, (m, p) => orch.handleRpc(m, p));
@@ -551,6 +553,21 @@ describe("restarts", () => {
     expect(w.calls()).toHaveLength(1);
     expect(w.events("result")).toHaveLength(1);
     expect(w.events("started")).toHaveLength(1);
+  });
+
+  it("waits for a working agent when the Mac is too busy to say whether it is alive", async () => {
+    w = await makeWorld();
+    w.script({ wait: 10_000, say: "Still here." }, { say: "a second agent" });
+    fs.writeFileSync(path.join(w.dir, "busy"), "");
+    await submit("what takes long");
+    while (w.calls().length === 0) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 400)); // ten looks
+    expect(w.events("result")).toEqual([]);
+    fs.rmSync(path.join(w.dir, "busy"));
+    await new Promise((r) => setTimeout(r, 200));
+    fs.writeFileSync(path.join(w.dir, "go"), "");
+    expect((await w.until("result")).payload).toMatchObject({ text: "Still here.", ok: true });
+    expect(w.calls()).toHaveLength(1);
   });
 
   it("resumes a turn that was killed, once, and then says plainly that it did not finish", async () => {

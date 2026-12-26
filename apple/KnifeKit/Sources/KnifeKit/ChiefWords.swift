@@ -179,7 +179,9 @@ extension ChiefSnapshot {
     public func note(for projectKey: String, asks: [ChiefAsk], nowMs: Double) -> ChiefFolderNote? {
         let waiting = asks.filter { $0.projectKey == projectKey }.count
         if waiting > 0 { return ChiefFolderNote(words: ChiefWords.needYou(waiting), needsYou: true) }
-        let jobs = scoped(to: projectKey).goals
+        let here = scoped(to: projectKey), jobs = here.goals
+        let clashing = sharedFolders().filter { f in here.threads.contains { $0.repoPath == f.path } }.map(\.tabs.count).max()
+        if let clashing { return ChiefFolderNote(words: "\(clashing) may clash", needsYou: false) }
         if jobs.contains(where: \.isUnderWay) { return ChiefFolderNote(words: "working", needsYou: false) }
         if let last = jobs.max(by: { $0.updatedAt < $1.updatedAt }), last.status == "failed", nowMs - last.updatedAt < 3_600_000 {
             return ChiefFolderNote(words: "failed", needsYou: false)
@@ -290,9 +292,32 @@ extension ChiefSnapshot {
         return ask
     }
 
-    /// His tabs whose agents are at work in the same folder right now.
+    /// The tabs he opened himself, one thread each.
+    public func ownTabs(in projectKey: String?) -> [ChiefThread] {
+        var seen = Set<Int>()
+        return scoped(to: projectKey).threads.filter { t in
+            guard let tab = t.knifeTabId, t.goalId == nil, t.state != .done else { return false }
+            return seen.insert(tab).inserted
+        }
+    }
+
+    /// How his own tabs are doing, in one line; "All good" only when none waits, is stuck or shares its files. Nil without tabs.
+    public func tabCheck(in projectKey: String?) -> String? {
+        let tabs = ownTabs(in: projectKey)
+        guard !tabs.isEmpty else { return nil }
+        func count(_ states: ChiefThreadState...) -> Int { tabs.filter { states.contains($0.state) }.count }
+        let off = [(count(.waitingApproval, .waitingInput), "waiting for you"), (count(.stalled), "stuck"), (count(.rateLimited), "waiting for a usage limit")]
+        let words = ([(count(.working), "working")] + off + [(count(.idle), "idle")]).filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+        let clash = sharedFolders().contains { f in tabs.contains { $0.repoPath == f.path } }
+        return clash || off.contains { $0.0 > 0 } ? words : "All good: " + words
+    }
+
+    /// His tabs whose agents are at work in the same project's files right now. A folder without git (`dir:`) is where
+    /// unrelated chats start, not files they share.
     public func sharedFolders(titles: [Int: String] = [:]) -> [ChiefSharedFolder] {
-        let busy = threads.filter { $0.knifeTabId != nil && $0.repoPath != nil && ($0.state == .working || $0.state == .waitingApproval) }
+        let busy = threads.filter {
+            $0.knifeTabId != nil && $0.repoPath != nil && !($0.projectKey ?? "").hasPrefix("dir:") && ($0.state == .working || $0.state == .waitingApproval)
+        }
         return Dictionary(grouping: busy) { $0.repoPath! }.compactMap { path, threads in
             var seen = Set<Int>()
             let tabs = threads.filter { seen.insert($0.knifeTabId!).inserted }

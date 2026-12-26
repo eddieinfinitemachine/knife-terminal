@@ -82,6 +82,7 @@ struct ChiefFace: View {
                 if let problem { problemNote(problem) }
                 VStack(alignment: .leading, spacing: 24 * scale) {
                     needsYou
+                    yourTabs
                     jobList
                     composer
                     combined
@@ -379,48 +380,53 @@ struct ChiefFace: View {
         }
     }
 
-    // ─── The rest: his own tabs, and what Chief did ───
+    // ─── His own tabs: is all well? ───
 
     @ViewBuilder
-    private var footer: some View {
-        let tabs = here.threads.filter { $0.knifeTabId != nil && $0.goalId == nil && $0.state != .done }
-        let live = snapshot.mode == .live
-        VStack(alignment: .leading, spacing: 6 * scale) {
-            ForEach(snapshot.sharedFolders(titles: titles).filter { f in here.threads.contains { $0.repoPath == f.path } }) { f in
-                ZachFlow(hSpacing: 10, vSpacing: 2) {
-                    quiet("\(f.tabs.count) agents are working in the same folder, \(f.name), and can overwrite each other’s changes:")
-                    ForEach(f.tabs) { tab in textButton(tab.title) { actions.openTab(tab.id) } }
+    private var yourTabs: some View {
+        let tabs = snapshot.ownTabs(in: projectKey), live = snapshot.mode == .live
+        if let check = snapshot.tabCheck(in: projectKey) {
+            VStack(alignment: .leading, spacing: 6 * scale) {
+                title("Your tabs")
+                Text(check).font(ui(12.5 * scale)).fixedSize(horizontal: false, vertical: true)
+                ForEach(snapshot.sharedFolders(titles: titles).filter { f in tabs.contains { $0.repoPath == f.path } }) { f in
+                    Text("\(f.tabs.count) are working in the same files (\(f.name)) and can overwrite each other’s changes:")
+                        .font(ui(12.5 * scale)).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+                    ZachFlow(hSpacing: 14, vSpacing: 2) {
+                        ForEach(f.tabs) { tab in textButton(tab.title) { actions.openTab(tab.id) } }
+                    }
                 }
-            }
-            ZachFlow(hSpacing: 18, vSpacing: 2) {
-                if !tabs.isEmpty {
-                    let count = tabs.count == 1 ? "1 tab" : "\(tabs.count) tabs"
-                    textButton("\(showsTabs ? "▾" : "▸") \(live ? "\(count) of yours Chief can act on" : "\(count) of yours Chief only watches")") { showsTabs.toggle() }
-                        .accessibilityLabel(live ? "\(count) of yours Chief can act on" : "\(count) of yours Chief only watches")
-                        .accessibilityValue(showsTabs ? "shown" : "hidden")
-                }
-                if snapshot.recentAudit.contains(where: { $0.words != nil }) { textButton("History") { actions.showHistory() } }
-            }
-            if showsTabs {
-                ForEach(tabs) { t in
-                    HStack(spacing: 10) {
-                        Button { actions.openTab(t.knifeTabId!) } label: {
-                            HStack(spacing: 10) {
-                                Text(titles[t.knifeTabId!] ?? t.title).lineLimit(1)
-                                Text(t.state.label).foregroundStyle(soft).fixedSize()
-                                Spacer(minLength: 0)
+                textButton("\(showsTabs ? "▾" : "▸") \(live ? "Tabs Chief can act on" : "Show each tab")") { showsTabs.toggle() }
+                    .accessibilityLabel(live ? "Tabs Chief can act on" : "Show each tab")
+                    .accessibilityValue(showsTabs ? "shown" : "hidden")
+                if showsTabs {
+                    ForEach(tabs) { t in
+                        HStack(spacing: 10) {
+                            Button { actions.openTab(t.knifeTabId!) } label: {
+                                HStack(spacing: 10) {
+                                    Text(titles[t.knifeTabId!] ?? t.title).lineLimit(1)
+                                    Text(t.state.label).foregroundStyle(soft).fixedSize()
+                                    Spacer(minLength: 0)
+                                }
+                                .font(ui(12.5 * scale)).frame(minHeight: 28).contentShape(Rectangle())
                             }
-                            .font(ui(12.5 * scale)).frame(minHeight: 28).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if live { // the only mode in which it changes anything
-                            Toggle("Chief may act", isOn: Binding(get: { t.autonomy == .auto }, set: { actions.setAutonomy(t, $0 ? .auto : .handsOff) }))
-                                .toggleStyle(.switch).controlSize(.mini).font(ui(12 * scale))
+                            .buttonStyle(.plain)
+                            if live { // the only mode in which it changes anything
+                                Toggle("Chief may act", isOn: Binding(get: { t.autonomy == .auto }, set: { actions.setAutonomy(t, $0 ? .auto : .handsOff) }))
+                                    .toggleStyle(.switch).controlSize(.mini).font(ui(12 * scale))
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    // ─── The rest: what Chief did ───
+
+    @ViewBuilder
+    private var footer: some View {
+        if snapshot.recentAudit.contains(where: { $0.words != nil }) { textButton("History") { actions.showHistory() } }
     }
 
     // ─── Pieces ───

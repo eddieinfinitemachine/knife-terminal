@@ -195,13 +195,21 @@ export function readTurnFiles(base: string): { exitCode: number; stdout: string 
   }
 }
 
-/** When the process started, so a reused pid is never mistaken for the job. */
-export async function processStart(pid: number): Promise<string | null> {
+/**
+ * When the process started, so a reused pid is never mistaken for the job. Null: there is no such process.
+ * Undefined: `ps` gave no answer, as on a very busy Mac, which says nothing about the process.
+ */
+export async function processStart(pid: number, ps = "/bin/ps"): Promise<string | null | undefined> {
   try {
-    const { stdout } = await execFileAsync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { timeout: 3000 });
-    return stdout.trim() || null;
+    process.kill(pid, 0);
   } catch {
     return null;
+  }
+  try {
+    const { stdout } = await execFileAsync(ps, ["-o", "lstart=", "-p", String(pid)], { timeout: 3000 });
+    return stdout.trim() || null;
+  } catch (e) {
+    return (e as { code?: unknown }).code === 1 ? null : undefined; // 1 is how ps says "no such process"
   }
 }
 

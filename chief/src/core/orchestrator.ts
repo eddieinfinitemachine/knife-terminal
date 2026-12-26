@@ -57,7 +57,7 @@ export interface OrchestratorDeps {
   /** Enable/disable automatic brain triage & goal dispatch (defaults true when brain is provided) */
   enableBrain?: boolean;
   /** Overrides for the phone-job service in tests */
-  jobs?: Partial<Pick<JobServiceDeps, "cli" | "pollMs" | "waitMs">>;
+  jobs?: Partial<Pick<JobServiceDeps, "cli" | "pollMs" | "waitMs" | "ps">>;
 }
 
 const PROMPT_READY_PATTERN = /(❯|>\s*$|claude>|codex>|agy>|ask anything|type a message)/im;

@@ -85,6 +85,8 @@ export interface JobServiceDeps {
   pollMs?: number;
   /** How long a held call waits for his answer before the worker is told to end its turn. */
   waitMs?: number;
+  /** The `ps` that says whether an agent is alive. Tests make it fail. */
+  ps?: string;
 }
 
 interface JobState {
@@ -179,6 +181,7 @@ export class JobService {
   private readonly cli: string[];
   private readonly pollMs: number;
   readonly waitMs: number;
+  private readonly ps: string;
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly waiters = new Map<string, Set<() => void>>();
   private timer: NodeJS.Timeout | null = null;
@@ -194,6 +197,7 @@ export class JobService {
     this.cli = deps.cli ?? [process.execPath, fs.existsSync(dist) ? dist : path.join(packageRoot, "bin", "chief.mjs")];
     this.pollMs = deps.pollMs ?? 500;
     this.waitMs = deps.waitMs ?? 540_000;
+    this.ps = deps.ps ?? "/bin/ps";
   }
 
   // ─── Requests ───
@@ -977,7 +981,7 @@ export class JobService {
     });
     if (pid === null) throw new Error("The agent could not be started");
     this.patch(goal.id, { pid });
-    this.patch(goal.id, { pidStart: await processStart(pid) });
+    this.patch(goal.id, { pidStart: (await processStart(pid, this.ps)) ?? null });
     this.kick();
   }
 
@@ -988,8 +992,10 @@ export class JobService {
     const base = this.turnBase(goalId, state.turn);
     let files = readTurnFiles(base);
     if (!files) {
-      const alive = state.pid !== null && (await processStart(state.pid)) === state.pidStart && state.pidStart !== null;
-      if (alive || (state.pid !== null && state.pidStart === null && (await processStart(state.pid)) !== null)) {
+      const start = state.pid === null ? null : await processStart(state.pid, this.ps);
+      if (start === undefined) return; // can't tell: look again next time, never call a working agent dead
+      if (start !== null && (state.pidStart === null || start === state.pidStart)) {
+        if (state.pidStart === null) this.patch(goalId, { pidStart: start });
         if (this.nowFn() - state.turnStartedAt <= TURN_LIMIT_MS) return;
         signalGroup(state.pid!, "SIGKILL");
         this.finish(goal, { text: "This didn't finish. It ran for two hours, so I stopped it.", links: [], images: [], failed: true });

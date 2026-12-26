@@ -102,6 +102,21 @@ final class ChiefWordsTests: XCTestCase {
         XCTAssertEqual(snap.sharedFolders().first?.name, "site")
     }
 
+    func testHisOwnTabsAreAllGoodOrSayWhatIsOff() {
+        func check(_ t: [ChiefThread]) -> String? { ChiefSnapshot(threads: t).tabCheck(in: "p") }
+        func note(_ t: [ChiefThread]) -> ChiefFolderNote? { ChiefSnapshot(threads: t).note(for: "p", asks: [], nowMs: 0) }
+        let one = tab("a", tab: 1, state: .working), idle = tab("b", tab: 2, state: .idle), other = tab("c", tab: 3, state: .working)
+        XCTAssertNil(check([]))
+        XCTAssertNil(check([tab("d", tab: 4, state: .done), tab("e", tab: nil, state: .working)]))
+        XCTAssertEqual(check([one, one, idle]), "All good: 1 working, 1 idle") // a tab counts once
+        XCTAssertNil(note([one, idle]))
+        XCTAssertEqual(check([one, idle, other]), "2 working, 1 idle")
+        XCTAssertEqual(note([one, idle, other]), .init(words: "2 may clash", needsYou: false))
+        XCTAssertEqual(check([one, tab("s", tab: 5, state: .stalled), tab("w", tab: 6, state: .waitingApproval, folder: "/code/x")]), "1 working, 1 waiting for you, 1 stuck")
+        let chats = [one, other].map { t in var t = t; t.projectKey = "dir:/tmp/chats"; return t } // no shared files there
+        XCTAssertEqual(ChiefSnapshot(threads: chats).tabCheck(in: "dir:/tmp/chats"), "All good: 2 working")
+    }
+
     func testOneLateAnswerIsNotOff() {
         XCTAssertEqual(ChiefLink.after(.noAnswer, count: 1, hadAnswer: true), .slow)
         XCTAssertEqual(ChiefLink.after(.noAnswer, count: 2, hadAnswer: true), .slow)
