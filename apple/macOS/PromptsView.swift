@@ -93,11 +93,11 @@ struct PromptSections: View, SidebarType {
                        number: firstNumber.map { $0 + 1 + (repo != nil ? 1 : 0) }) {
                     if firstNumber != nil {
                         Button(action: pile.clear) { Text("clear").font(ui(11)) }
-                            .buttonStyle(.plain).foregroundStyle(theme.faint)
+                            .buttonStyle(.plain).foregroundStyle(detailInk(theme.faint))
                             .help("empty the pile")
                     } else {
                         Button(action: pile.clear) { Text("clear").font(ui(10)) }
-                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .buttonStyle(.plain).foregroundStyle(labelInk())
                             .help("empty the pile")
                     }
                 }
@@ -141,9 +141,9 @@ struct PromptSections: View, SidebarType {
     private func houseHeader<Trailing: View>(_ title: String, fold: String, count: Int, help: String?,
                                              @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 4) {
-            Text(isCollapsed(fold) ? "▸" : "▾").foregroundStyle(.tertiary)
-            Text(title).foregroundStyle(.secondary).lineLimit(1)
-            if isCollapsed(fold), count > 0 { Text("\(count)").foregroundStyle(.tertiary) }
+            Text(isCollapsed(fold) ? "▸" : "▾").foregroundStyle(detailInk())
+            Text(title).foregroundStyle(labelInk()).lineLimit(1)
+            if isCollapsed(fold), count > 0 { Text("\(count)").foregroundStyle(detailInk()) }
             Spacer(minLength: 0)
             trailing()
         }
@@ -158,13 +158,13 @@ struct PromptSections: View, SidebarType {
 
     private func addButton(help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Text("+").font(ui(firstNumber != nil ? 15 : 12)) }
-            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .buttonStyle(.plain).foregroundStyle(labelInk())
             .help(help)
     }
 
     private func row(_ label: String, dim: Bool = false, help: String?, action: @escaping () -> Void) -> some View {
         Text(label).font(ui(theme.user.chromeSizes ? 12.5 : 11)).lineLimit(1).truncationMode(.tail)
-            .foregroundStyle(dim ? AnyShapeStyle(Typography.shared.sidebarSecondary.opacity(0.6)) : AnyShapeStyle(.primary))
+            .foregroundStyle(dim ? AnyShapeStyle(Typography.shared.sidebarTertiary) : AnyShapeStyle(.primary))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10).padding(.vertical, 3)
             .contentShape(Rectangle())

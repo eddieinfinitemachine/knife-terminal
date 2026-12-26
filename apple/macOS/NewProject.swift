@@ -293,7 +293,7 @@ struct NewProjectButton: View, SidebarType {
                 Text("+").font(ui(12))
                 Text("new project").font(ui(theme.user.chromeSizes ? 12.5 : 11))
             }
-            .foregroundStyle(theme.muted)
+            .foregroundStyle(labelInk(theme.muted))
             .padding(.horizontal, 10).padding(.vertical, 4)
             .contentShape(Rectangle())
         }
