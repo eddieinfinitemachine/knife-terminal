@@ -42,8 +42,9 @@ enum QAModes {
         case "sticky"?: exit(sticky(Array(rest.dropFirst())))
         case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         case "chief-bridge"?: exit(chiefBridge())
+        case "new-tabs"?: exit(newTabs(Array(rest.dropFirst())))
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge\n       --qa new-tabs <out.png> [--pick <agent> <model> <effort>] [--menu] [--dark|--light] [-newTabStart S] (a pick needs CFFIXED_USER_HOME)")
             exit(2)
         }
     }
@@ -457,6 +458,33 @@ enum QAModes {
     }
 
     // ─── new project ───
+
+    /// The Settings page, with what new tabs start and the command every model in a "+"'s right-click types.
+    /// `--menu`: that menu's items instead, laid out as a list. A pick is saved, so only into a throwaway home:
+    /// CFFIXED_USER_HOME=<dir>. That doesn't move UserDefaults: give the start choice as `-newTabStart claude`.
+    private static func newTabs(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa new-tabs: give an output .png path"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let catalog = TeamModelCatalog.shared
+        if let i = args.firstIndex(of: "--pick") {
+            guard ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil, i + 3 < args.count, let a = Agent(rawValue: args[i + 1]),
+                  let f = catalog.families(for: a).first(where: { $0.id == args[i + 2] })
+            else { print("qa new-tabs: --pick <agent> <model> <effort>, with CFFIXED_USER_HOME set"); return 2 }
+            catalog.setModel(f, for: a, dir: NewTabs.modelsDir)
+            catalog.setEffort(args[i + 3], for: a, dir: NewTabs.modelsDir)
+        }
+        print("qa new-tabs: start \(NewTabs.start.rawValue), agent \(NewTabs.agent?.rawValue ?? "none"), a project's + asks \(NewTabs.projectAsks)")
+        for a in NewTabs.agents {
+            let cmd = a.launchCommand()
+            print("qa new-tabs: \(a.rawValue): \(cmd) | detected \(Agent.detect(cmd).map(\.rawValue)) | \(NewTabs.label(a))")
+            for f in catalog.families(for: a) { print("qa new-tabs:     \(f.label): \(a.launchCommand(model: f))") }
+        }
+        let host = args.contains("--menu")
+            ? NSHostingView(rootView: AnyView(VStack(alignment: .leading, spacing: 4) { NewTabMenu(nyc: {}) { _, _, _ in } }.padding(12).frame(width: 260)))
+            : NSHostingView(rootView: AnyView(SettingsView().frame(width: SettingsWindow.width)))
+        return snapshot(host, size: host.fittingSize, to: out, label: "qa new-tabs")
+    }
 
     /// The sidebar's button and both sheets. `--live` reads the team's repos with the real `gh` call
     /// (run it under a Finder app's environment) and prints what a click on the first would type; nothing is cloned.

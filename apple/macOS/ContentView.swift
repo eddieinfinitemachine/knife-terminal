@@ -254,7 +254,7 @@ struct SidebarView: View, SidebarType {
     @AppStorage("knife.expandedProjects") private var expandedRaw = ""   // see ExpandedProjects
     /// project path → its recent chats, for expanded projects only. Read off the main thread, never in body.
     @State private var chats: [String: [RecentChat]] = [:]
-    @AppStorage("autoClaude") private var autoClaude = true
+    @AppStorage(NewTabs.key) private var newTabStart = ""   // redraws on a change; read through NewTabs
     @State private var renaming: Project?
     @State private var renameText = ""
     @State private var renamingTab: TabModel?
@@ -324,9 +324,11 @@ struct SidebarView: View, SidebarType {
                             withAnimation(.easeInOut(duration: 0.2)) { controller.freezeTabGroups(false) }
                         }
                     }
-                    // a click chooses claude, agy, codex or a plain shell; shift-click, or the footer switch off, is a plain shell
+                    // a click starts what Settings says, or asks when that says so; shift-click is a plain shell
                     Button(action: {
-                        guard autoClaude, !NSEvent.modifierFlags.contains(.shift) else { controller.newTab(nil); return }
+                        guard NewTabs.start == .ask, !NSEvent.modifierFlags.contains(.shift) else {
+                            controller.newTab(NSEvent.modifierFlags.contains(.shift) ? nil : NewTabs.agent); return
+                        }
                         PointerMenu.show([("New Claude Tab", { controller.newTab(.claude) }),
                                           ("New agy Tab", { controller.newTab(.agy) })]
                                          + (AgyNYC.available ? [("New agy Tab in NYC", { controller.newAgyNYCTab() })] : [])
@@ -341,29 +343,12 @@ struct SidebarView: View, SidebarType {
                         .padding(.horizontal, 10).padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
-                    .help(autoClaude ? "new tab: click to choose claude, agy, codex or a plain shell\nclaude ⌘T · agy ⌃⌘T · codex ⌃⇧⌘T · plain shell ⌥⌘T or shift-click"
-                                     : "new tab, plain shell  ⌘T — claude is off in the footer · agy ⌃⌘T · codex ⌃⇧⌘T\nright-click to choose")
-                    // either way, whatever the switch says; ⌘T is only shown where it applies
+                    .help(NewTabs.start == .ask ? "new tab: click to choose claude, agy, codex or a plain shell\nclaude ⌘T · agy ⌃⌘T · codex ⌃⇧⌘T · plain shell ⌥⌘T or shift-click"
+                          : "new \(NewTabs.start.rawValue) tab  ⌘T — right-click for another model\nagy ⌃⌘T · codex ⌃⇧⌘T · plain shell ⌥⌘T or shift-click · change it in Settings ⌘,")
                     .contextMenu {
-                        Button("new claude tab") { controller.newTab(.claude) }
-                            .keyboardShortcut(autoClaude ? KeyboardShortcut("t", modifiers: .command) : nil)
-                        if ClaudeAccounts.shared.hasMultiple {
-                            ForEach(ClaudeAccounts.shared.accounts) { acct in
-                                Button("new claude (\(acct.displayName))") {
-                                    controller.newTab(.claude, claudeAccount: acct.id)
-                                }
-                            }
+                        NewTabMenu(nyc: AgyNYC.available ? { controller.newAgyNYCTab() } : nil) { agent, model, account in
+                            controller.newTab(agent, claudeAccount: account, model: model)
                         }
-                        Button("new agy tab") { controller.newTab(.agy) }
-                            .keyboardShortcut("t", modifiers: [.command, .control])
-                        if AgyNYC.available {
-                            Button("new agy tab in NYC") { controller.newAgyNYCTab() }
-                                .keyboardShortcut("t", modifiers: [.command, .control, .option])
-                        }
-                        Button("new codex tab") { controller.newTab(.codex) }
-                            .keyboardShortcut("t", modifiers: [.command, .control, .shift])
-                        Button("new plain shell") { controller.newTab(nil) }
-                            .keyboardShortcut("t", modifiers: [.command, .option])
                     }
 
                     // pick the agent for a new tab: one CLI, or several debating until they agree
@@ -454,7 +439,7 @@ struct SidebarView: View, SidebarType {
                     }
                     // manifest projects that only exist on another Mac — open = clone here
                     ForEach(filteredElsewhere) { p in
-                        Button(action: { AppModel.shared.openProject(p.path, cmd: "claude"); query = ""; searchFocused = false }) {
+                        Button(action: { AppModel.shared.openProject(p.path, cmd: (NewTabs.agent ?? .claude).rawValue); query = ""; searchFocused = false }) {
                             HStack(spacing: 6) {
                                 if theme.user.emoticons {
                                     FolderSymbol(emoji: Emoji.forPath(p.path), path: p.path, name: p.name)
@@ -700,7 +685,7 @@ struct SidebarView: View, SidebarType {
             Button(folded ? "Unfold" : "Fold", action: fold)
             if hasChief { Button("Open Chief") { controller.openChief(projectKey: section.group.key) } }
             Divider()
-            groupSessionMenu(section)
+            Menu("New Session") { groupSessionMenu(section) }
             Divider()
             foldAllMenu
         }
@@ -711,8 +696,9 @@ struct SidebarView: View, SidebarType {
     /// `inset`: from the header's trailing edge to the glyph's. `reach`: from there to its left end, less where
     /// Chief's words stand.
     private func groupPlusTarget(_ section: TabSection, hovered: Bool, inset: CGFloat, reach: CGFloat) -> some View {
-        Button {   // a click chooses; ⌥-click is agy at once
+        Button {   // a click starts what Settings says, or chooses when that says to ask; ⌥-click is agy at once
             if NSEvent.modifierFlags.contains(.option) { newSession(in: section, agent: .agy); return }
+            if !NewTabs.projectAsks { newSession(in: section, agent: NewTabs.agent); return }
             PointerMenu.show([("New Claude Session", { newSession(in: section, agent: .claude) }),
                               ("New agy Session", { newSession(in: section, agent: .agy) })]
                              + (nycProject(in: section).map { p in [("New agy Session in NYC", { newNYCSession(in: section, project: p) })] } ?? [])
@@ -721,30 +707,26 @@ struct SidebarView: View, SidebarType {
             Color.clear.frame(width: inset + reach).frame(maxHeight: .infinity).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("new session in \(section.group.name): click to choose claude, agy or codex\n⌥-click for agy")
+        .help("new session in \(section.group.name): click " + (NewTabs.projectAsks ? "to choose claude, agy or codex" : "for \(NewTabs.start.rawValue), right-click for another model") + "\n⌥-click for agy")
         .contextMenu { groupSessionMenu(section) }
         .allowsHitTesting(hovered)
     }
 
-    @ViewBuilder
     private func groupSessionMenu(_ section: TabSection) -> some View {
-        Button("New Claude Session") { newSession(in: section, agent: .claude) }
-        Button("New agy Session") { newSession(in: section, agent: .agy) }
-        if let p = nycProject(in: section) {
-            Button("New agy Session in NYC") { newNYCSession(in: section, project: p) }
+        NewTabMenu(nyc: nycProject(in: section).map { p in { newNYCSession(in: section, project: p) } }) { agent, model, account in
+            newSession(in: section, agent: agent, claudeAccount: account, model: model)
         }
-        Button("New Codex Session") { newSession(in: section, agent: .codex) }
     }
 
-    /// A group's "+" or right-click: a fresh claude, agy or codex (a click chooses, ⌥-click is agy) at the root of the repo (or in the folder, for
+    /// A group's "+" or right-click: a fresh claude, agy or codex (nil: a plain shell) at the root of the repo (or in the folder, for
     /// a group that isn't one). A repo group can span clones, so it's the root of its most recently used tab's.
-    private func newSession(in section: TabSection, agent: Agent, claudeAccount: String? = nil) {
+    private func newSession(in section: TabSection, agent: Agent?, claudeAccount: String? = nil, model: AgentModelFamily? = nil) {
         let recent = controller.tabs.filter { section.ids.contains($0.id) }
             .max { ($0.lastActivity ?? .distantPast) < ($1.lastActivity ?? .distantPast) }
         let dir = (recent?.currentCwd ?? recent?.opts.cwd).map { Repos.locate($0)?.root ?? $0 }
         if let dir { Projects.touch(dir) }
-        let cmd = agent == .claude ? ClaudeAccounts.shared.launchCommand(account: claudeAccount) : agent.command
-        let res = agent == .claude ? ClaudeAccounts.shared.restoreCommand(account: claudeAccount) : agent.restoreCommand
+        let cmd = agent?.launchCommand(claudeAccount: claudeAccount, model: model)
+        let res = agent == .claude ? ClaudeAccounts.shared.restoreCommand(account: claudeAccount) : agent?.restoreCommand
         controller.addTab(TabOptions(cwd: dir, cmd: cmd, title: section.group.key == "shell" ? nil : section.group.name,
                                      restoreCmd: res, lastActivity: Date()))
     }
@@ -1126,9 +1108,11 @@ struct SidebarView: View, SidebarType {
     }
 
     /// A fresh `claude`, `agy`, or `codex` restores with its own resume (`clauto`/`claude -c`, `agy -c`, `codex resume --last`); `claude -c` and `claude --resume <id>` restore as themselves.
-    private func open(project p: Project, cmd: String = "claude") {
+    /// No `cmd`: a new chat with the default agent, Claude when new tabs ask or open a shell.
+    private func open(project p: Project, cmd: String? = nil) {
         Projects.touch(p.path)
-        let actualCmd = cmd == "claude" ? ClaudeAccounts.shared.launchCommand() : cmd
+        let cmd = cmd ?? (NewTabs.agent ?? .claude).rawValue
+        let actualCmd = Agent(rawValue: cmd)?.launchCommand() ?? cmd
         let restore = cmd == "claude" ? ClaudeAccounts.shared.restoreCommand() : (Agent(rawValue: cmd)?.restoreCommand ?? cmd)
         controller.addTab(TabOptions(cwd: p.path, cmd: actualCmd, title: p.name, restoreCmd: restore,
                                      lastActivity: Date()))
@@ -1371,7 +1355,7 @@ private struct ProjectLinksMenu: View {
     var body: some View {
         if local, FileManager.default.fileExists(atPath: project.path + "/.git") {
             // its own branch and folder (claude --worktree): a second agent in the repo that can't collide with the first
-            Button("Open Claude in a Worktree") { AppModel.shared.dispatchOpen(project.path, cmd: "claude --worktree") }
+            Button("Open Claude in a Worktree") { AppModel.shared.dispatchOpen(project.path, cmd: "claude --worktree" + NewTabs.flags(.claude)) }
         }
         if local {
             Button("Open Folder in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: project.path)) }
@@ -1719,7 +1703,6 @@ struct FooterBar: View {
     @AppStorage("tasksView") private var tasksView = false
     @AppStorage("chatZen") private var chatZen = false
     @AppStorage("resumeAtReset") private var resumeAtReset = true // TabModel.resumeAtReset reads the same key
-    @AppStorage("autoClaude") private var autoClaude = true   // see KnifeWindowController.autoClaude
     @State private var hooksOn = HooksInstaller.installed()
     @AppStorage("chime") private var chime = "" // AppModel.chime reads the same key; "none" is muted
     @State private var executor = AppModel.shared.executor
@@ -1774,7 +1757,7 @@ struct FooterBar: View {
                         btn("sidebar", on: !sidebarCollapsed, help: "sidebar  ⌘B") { sidebarCollapsed.toggle() }
                         btn("git", on: gitPanel, help: "git panel  ⌘⌥B") { gitPanel.toggle() }
                         btn("usage", on: usagePanel, help: "this chat’s cost, and the limits of every AI account  ⌘⌥U") { usagePanel.toggle() }
-                        btn("type", on: typePanel, help: "typography: fonts, sizes and colors  ⌘,") { typePanel.toggle() }
+                        btn("type", on: typePanel, help: "typography: fonts, sizes and colors  ⌥⌘,") { typePanel.toggle() }
                         sep
                         btn("find", help: "find in this tab  ⌘F · next ⌘G") {
                             let item = NSMenuItem()
@@ -1796,9 +1779,7 @@ struct FooterBar: View {
                         }
                         sep
                         btn("theme: " + theme.mode.rawValue, help: "cycle auto · light · dark") { theme.cycle() }
-                        btn(autoClaude ? "claude on" : "claude off", on: autoClaude,
-                            help: autoClaude ? "new tabs start Claude Code — ⌥⌘T or shift-click “new tab” for a plain shell"
-                                             : "new tabs open a plain shell — click to start Claude Code in them") { autoClaude.toggle() }
+                        NewTabsFoot(paper: Color(nsColor: theme.nsColor(theme.current.background)))
                         ClaudeAccountFoot(paper: Color(nsColor: theme.nsColor(theme.current.background)))
                         btn("style: " + theme.user.id, help: "style profile — house: CW&T; plain: no emoticons, no bold, no grey-on-black, 12pt; ghostty: Ghostty colors, JetBrains Mono, Helvetica Now; zach: house colors in Zach's sidebar, dots and chat header") { theme.cycleUser() }
                         btn(!hooksOn ? "alerts off" : chime == "none" ? "alerts muted" : "alerts on", on: hooksOn && chime != "none",

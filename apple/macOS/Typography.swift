@@ -3,7 +3,7 @@ import SwiftUI
 import KnifeKit
 
 // ─── Typography: the sidebar's and the command line's font, size and text color, and the folder icons' colors ───
-// Set in the panel on the right (Knife Terminal › Typography…, ⌘,). Everything is "unset" until chosen, and
+// Set in the panel on the right (Knife Terminal › Typography…, ⌥⌘,). Everything is "unset" until chosen, and
 // unset means the style profile's own look, so a fresh install draws as before.
 // The command line's size isn't here: it's ThemeManager.textSize, the one View › Bigger Text already steps.
 

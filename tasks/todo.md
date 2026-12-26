@@ -921,3 +921,12 @@ Joseph: "'stick' my last query to the top of knife window when the command line 
 - [x] The rail's jump no longer stops at Claude Code's pinned row instead of the prompt itself
 - [x] `--qa sticky` (clicks included, and `--replay` of a real claude's output)
 - [ ] By hand in the installed app: drag the window by the strip, hover for the whole prompt
+
+# Default model for new tabs, and a Settings page (2026-12-26)
+
+Joseph: "clicking + in a project should auto-create with my preferred model - this should be a setting (add a settings page). right click should let me change the model". Branch `feat/default-model`, on top of an earlier session's launch flags.
+
+- [x] Settings window (⌘,): what new tabs start, each agent's model and effort. Typography moves to ⌥⌘,
+- [x] A project's `+`, `+ new tab` and ⌘T start it with no chooser; right-click a `+` for any model, that tab only
+- [x] Footer `claude on/off` becomes `new tabs: …`, which opens Settings
+- [ ] By hand in the installed app: click and right-click a project's `+`

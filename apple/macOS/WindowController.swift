@@ -112,21 +112,18 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
         return tab
     }
 
-    /// The footer's claude on/off switch: whether ⌘T, Shell › New Tab and "+ new tab" start
-    /// `claude`. On until switched off.
-    static var autoClaude: Bool { UserDefaults.standard.object(forKey: "autoClaude") as? Bool ?? true }
-
     /// A tab asked for by hand: `agent` (nil: a plain shell) starts where a plain shell would, and comes back
     /// on relaunch the way a project's agent tab does — Claude its own chat once the hooks have named it,
     /// else `claude -c`; agy `agy -c`; codex `codex resume --last`.
-    func newTab(_ agent: Agent?, claudeAccount: String? = nil) {
+    /// `model`: for this tab only; nil is the default for new tabs.
+    func newTab(_ agent: Agent?, claudeAccount: String? = nil, model: AgentModelFamily? = nil) {
         if agent == .claude {
-            let cmd = ClaudeAccounts.shared.launchCommand(account: claudeAccount)
+            let cmd = ClaudeAccounts.shared.launchCommand(account: claudeAccount, model: model)
             let res = ClaudeAccounts.shared.restoreCommand(account: claudeAccount)
             addTab(TabOptions(cmd: cmd, restoreCmd: res, lastActivity: Date()))
             return
         }
-        addTab(agent.map { TabOptions(cmd: $0.command, restoreCmd: $0.restoreCommand, lastActivity: Date()) } ?? TabOptions())
+        addTab(agent.map { TabOptions(cmd: $0.launchCommand(model: model), restoreCmd: $0.restoreCommand, lastActivity: Date()) } ?? TabOptions())
     }
 
     /// agy on the HQ mini in New York (AgyNYC), in its home folder.

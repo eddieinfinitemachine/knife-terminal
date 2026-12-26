@@ -20,7 +20,7 @@ struct TypographyPanel: View {
                     Spacer()
                     Button { shown = false } label: { Text("×").font(mono(13)).padding(.horizontal, 4).contentShape(Rectangle()) }
                         .buttonStyle(.plain).foregroundStyle(theme.muted)
-                        .help("close  ⌘,").accessibilityLabel("Close Typography")
+                        .help("close  ⌥⌘,").accessibilityLabel("Close Typography")
                 }
                 sidebar
                 commandLine

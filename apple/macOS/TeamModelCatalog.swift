@@ -52,6 +52,7 @@ final class TeamModelCatalog: ObservableObject {
         agyFamilies = Self.defaultAgyFamilies
         let cdir = Instance.claudeDir
         defaults = Self.detectConfiguredDefaults(claudeDir: cdir)
+        overridesByDir[NewTabs.modelsDir] = Self.readOverridesFile(dir: NewTabs.modelsDir) // the footer reads it while drawing
         // Refresh live `agy models` once in the background so newly released agy models appear automatically
         Task.detached(priority: .utility) {
             let liveAgy = Self.fetchLiveAgyFamilies()
@@ -124,7 +125,13 @@ final class TeamModelCatalog: ObservableObject {
     func setModel(_ family: AgentModelFamily, for agent: Agent, dir: String?, sessionModel: String? = nil) {
         guard let dir, !dir.isEmpty else { return }
         var map = overrides(for: dir)
-        var cur = map[agent.rawValue] ?? AgentModelOverride()
+        map[agent.rawValue] = choosing(family, for: agent, dir: dir, sessionModel: sessionModel)
+        save(map, to: dir)
+    }
+
+    /// `dir`'s choice for `agent` moved to `family`: it keeps the effort in use where the model has it. Saves nothing.
+    func choosing(_ family: AgentModelFamily, for agent: Agent, dir: String?, sessionModel: String? = nil) -> AgentModelOverride {
+        var cur = override(for: agent.rawValue, dir: dir) ?? AgentModelOverride()
         let curSel = currentSelection(for: agent, dir: dir, sessionModel: sessionModel)
         var nextEffort = cur.effort ?? curSel.effort
         if !family.efforts.isEmpty {
@@ -150,10 +157,10 @@ final class TeamModelCatalog: ObservableObject {
         } else {
             cur.model = family.id
             cur.effort = nextEffort
+            cur.label = nil // the last pick's; formatOverrideLabel would hand it back
             cur.label = Self.formatOverrideLabel(agent: agent.rawValue, ov: cur)
         }
-        map[agent.rawValue] = cur
-        save(map, to: dir)
+        return cur
     }
 
     func setEffort(_ effort: String, for agent: Agent, dir: String?, sessionModel: String? = nil) {
@@ -176,6 +183,7 @@ final class TeamModelCatalog: ObservableObject {
         } else {
             if cur.model == nil, let fid = sel.familyId { cur.model = fid }
             cur.effort = effort
+            cur.label = nil // the last pick's; formatOverrideLabel would hand it back
             cur.label = Self.formatOverrideLabel(agent: agent.rawValue, ov: cur)
         }
         map[agent.rawValue] = cur

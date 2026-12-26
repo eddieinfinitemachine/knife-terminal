@@ -225,12 +225,12 @@ final class AppModel: ObservableObject {
 
     func dispatchOpen(_ target: String, cmd: String? = nil) {
         guard var req = openRequest(for: target) else { return }
-        if let cmd { req.cmd = cmd == "claude" ? ClaudeAccounts.shared.launchCommand() : cmd }
+        if let cmd { req.cmd = Agent(rawValue: cmd)?.launchCommand() ?? cmd }
         if let cwd = req.cwd { Projects.touch(cwd) }
         let wc = frontWindow() ?? newWindow(withTab: false)
         let restore: String? = (cmd == "claude")
             ? ClaudeAccounts.shared.restoreCommand()
-            : req.cmd.flatMap { Agent(rawValue: $0)?.restoreCommand }
+            : cmd.flatMap { Agent(rawValue: $0)?.restoreCommand }
         wc.addTab(TabOptions(cwd: req.cwd, cmd: req.cmd, title: req.title,
                              restoreCmd: restore,
                              lastActivity: Date()))
@@ -267,7 +267,7 @@ final class AppModel: ObservableObject {
         let dir = Manifest.dir + "/projects", name = Manifest.cloneName(remote)
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let wc = frontWindow() ?? newWindow(withTab: false)
-        wc.addTab(TabOptions(cwd: dir, cmd: "git clone \(shellQuote(remote)) \(shellQuote(name)) && cd \(shellQuote(name)) && \(cmd)",
+        wc.addTab(TabOptions(cwd: dir, cmd: "git clone \(shellQuote(remote)) \(shellQuote(name)) && cd \(shellQuote(name)) && \(Agent(rawValue: cmd)?.launchCommand() ?? cmd)",
                              title: name, restoreCmd: Agent(rawValue: cmd)?.restoreCommand ?? cmd))
         return true
     }
@@ -282,7 +282,7 @@ final class AppModel: ObservableObject {
         let name = (dir as NSString).lastPathComponent
         if agents.isEmpty { return TabOptions(cwd: dir, title: name) }
         if agents.count == 1, let a = agents.first {
-            let cmd = a == .claude ? ClaudeAccounts.shared.launchCommand() : a.command
+            let cmd = a.launchCommand()
             let res = a == .claude ? ClaudeAccounts.shared.restoreCommand() : a.restoreCommand
             return TabOptions(cwd: dir, cmd: cmd, title: "\(name) · \(a.rawValue)", restoreCmd: res)
         }
@@ -350,7 +350,7 @@ final class AppModel: ObservableObject {
                 return (tab.used.contains(a) ? ClaudeAccounts.shared.restoreCommand() : ClaudeAccounts.shared.launchCommand(),
                         ClaudeAccounts.shared.restoreCommand())
             }
-            return (tab.used.contains(a) ? a.restoreCommand : a.command, a.restoreCommand)
+            return (tab.used.contains(a) ? a.restoreCommand : a.launchCommand(), a.restoreCommand)
         }
         // a short command typed into the shell: the environment and long paths live in a launcher file
         let list = agents.map(\.rawValue).joined(separator: ",")
@@ -590,7 +590,7 @@ final class AppModel: ObservableObject {
                     launchCmd = "agy --conversation \(resumeId)"
                     restoreCmd = launchCmd
                 } else {
-                    launchCmd = Agent.agy.command
+                    launchCmd = Agent.agy.launchCommand()
                     restoreCmd = Agent.agy.restoreCommand
                 }
             case "codex":
@@ -598,7 +598,7 @@ final class AppModel: ObservableObject {
                     launchCmd = "codex resume \(resumeId)"
                     restoreCmd = launchCmd
                 } else {
-                    launchCmd = Agent.codex.command
+                    launchCmd = Agent.codex.launchCommand()
                     restoreCmd = Agent.codex.restoreCommand
                 }
             default:
@@ -626,7 +626,7 @@ final class AppModel: ObservableObject {
             guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { return "error: no such directory" }
             Projects.touch(dir)
             let wc = frontWindow() ?? newWindow(withTab: false)
-            let tab = wc.addTab(TabOptions(cwd: dir, cmd: verb == "open" ? "claude" : nil,
+            let tab = wc.addTab(TabOptions(cwd: dir, cmd: verb == "open" ? "claude" + NewTabs.flags(.claude) : nil,
                                            title: (dir as NSString).lastPathComponent,
                                            restoreCmd: verb == "open" ? "claude -c" : nil))
             NSApp.activate(ignoringOtherApps: true)
