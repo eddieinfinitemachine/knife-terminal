@@ -485,6 +485,25 @@ describe("the socket contract", () => {
     await w.orch.jobs.settle();
   });
 
+  it("places a job given on the Chief screen in a folder that is no project, the way it places a note", async () => {
+    w = await makeWorld();
+    const pad = repo(w.dir, "ec-pad");
+    fs.writeFileSync(path.join(w.dir, ".knife/manifest.json"), JSON.stringify([{ name: "ec-pad", path: pad }]));
+    const scratch = path.join(w.dir, "scratch");
+    fs.mkdirSync(scratch);
+    w.plan = { kind: "code", project: 1, confidence: 0.95, title: "Rename button" };
+    const goal = await w.rpc("goal.create", { prompt: "rename the share button in easy pad", projectKey: `dir:${scratch}` });
+    expect((await w.until("started")).payload).toMatchObject({ projectName: "ec-pad", projectPath: pad });
+    await w.orch.jobs.settle();
+    expect(w.store.getGoal(goal.id)).toMatchObject({ status: "running", repoPath: pad });
+
+    // Several at once, and not sure where they belong: it asks, and doesn't fail
+    w.plan = { kind: "code", project: 1, confidence: 0.2, title: "Unclear" };
+    const goals = await w.rpc("goal.batchCreate", { prompts: ["do the thing", "and the other"], repoPath: scratch });
+    await w.until("question", 2);
+    expect(goals.map((g: { id: string }) => w.store.getGoal(g.id)!.status)).not.toContain("failed");
+  });
+
   it("previews without starting anything", async () => {
     w = await makeWorld();
     fs.writeFileSync(path.join(w.dir, ".knife/manifest.json"), JSON.stringify([{ name: "ec-pad", path: repo(w.dir, "ec-pad") }]));

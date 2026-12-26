@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { RuntimeActionExecutor } from "../adapters/actions.js";
@@ -166,6 +167,18 @@ export class ChiefOrchestrator {
     if (!thread.goalId || !thread.repoPath) return "shadow";
     const lease = this.store.getWorktreeLeaseByGoal(thread.goalId);
     return lease && isInside(thread.repoPath, lease.worktreePath) ? "live" : "shadow";
+  }
+
+  /** No folder, or one without git (a scratch folder, the home folder): not a project a job can branch from. */
+  private needsProject(repoPath: string | null): boolean {
+    return !resolveRepoCheckout(repoPath, this.config.augmentedPath);
+  }
+
+  /** Goes the way his notes go: Chief works out which project it is for, or whether it needs one, and asks when unsure. */
+  private submitUnplaced(text: string, runtime: RuntimeKind | "auto"): GoalRecord {
+    const id = `screen-${randomUUID()}`;
+    const { goalId } = this.jobs.submit({ requestId: id, conversationId: id, text, runtime });
+    return this.store.getGoal(goalId)!;
   }
 
   private countWorkers(include: (goal: GoalRecord | null) => boolean): number {
@@ -1394,6 +1407,7 @@ export class ChiefOrchestrator {
         if (!repoPath && projectKey) {
           repoPath = this.store.getProjectIntegration(projectKey)?.repoPath ?? null;
         }
+        if (this.needsProject(repoPath)) return this.submitUnplaced(prompt, preferred);
         const goal: GoalRecord = this.store.createGoal({
           title: typeof params.title === "string" ? params.title : undefined,
           prompt,
@@ -1434,6 +1448,10 @@ export class ChiefOrchestrator {
         }
         const created: GoalRecord[] = [];
         for (const p of prompts) {
+          if (this.needsProject(repoPath)) {
+            created.push(this.submitUnplaced(p, preferred));
+            continue;
+          }
           const g = this.store.createGoal({
             prompt: p,
             projectKey,
