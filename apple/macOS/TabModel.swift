@@ -510,13 +510,22 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         guard !left.isEmpty else { return }
         // Give them 2s to exit on SIGHUP, then SIGKILL whatever is left. A
         // detached sh, so the sweep still runs when the app itself is quitting.
-        // ponytail: kills by pid after 2s (pid reuse is theoretically possible), and
-        // takes nohup'd jobs with it; re-check the session per pid if either ever bites.
+        // Only what is still the same process: on 2026-12-26 Knife was reopened at once, macOS had
+        // given the new tabs' agents the old ones' pids, and this killed most of the restored sessions.
+        // ponytail: takes nohup'd jobs with it.
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 2; kill -9 \(left.map(String.init).joined(separator: " ")) 2>/dev/null"]
+        p.arguments = ["-c", sweep, "sh", left.map(String.init).joined(separator: ",")]
         try? p.run()
     }
+
+    /// `$1`: pids. Kills, 2s on, those whose start time is what it was: a pid alone may be someone else's by then.
+    nonisolated static let sweep = """
+        export LC_ALL=C; was=$(ps -o pid=,lstart= -p "$1"); sleep ${2:-2}
+        ps -o pid=,lstart= -p "$1" | while IFS= read -r line; do
+          case "$was" in *"$line"*) set -- $line; kill -9 "$1" 2>/dev/null;; esac
+        done
+        """
 
     /// `/model opus`, `/effort high`: a settings command typed into Claude Code from a menu, a
     /// shortcut or the phone. Ctrl+S around it stashes a half-typed prompt and brings it back,

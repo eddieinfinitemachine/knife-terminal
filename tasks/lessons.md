@@ -180,3 +180,8 @@ board change is done; the same pattern is the way to see any other view that can
 - **Never run a built Knife binary with anything but a known `--qa` mode (2026-12-25).** Any other argument, `--help` included, is ignored
   and the whole app starts: it restores the saved tabs, resumes every agent a second time and clears this Mac's tab records in iCloud.
   To inspect a build use `codesign`, `plutil` or `otool`; to test behaviour use `swift test` or `--qa <mode>`.
+
+- **A pid is not a process two seconds later (2026-12-26).** Quitting Knife leaves `sleep 2; kill -9 <pids>` behind. An install script reopened
+  Knife at once, macOS had wrapped its pids since the last boot, and the sweep killed most of the restored agents ("zsh: killed"). The sweep now
+  checks each pid's start time. **Rule:** a script that restarts Knife waits 5 s between quit and open, and afterwards checks that every tab
+  that had an agent has one again, not only that Knife is running and its tab count is right.
