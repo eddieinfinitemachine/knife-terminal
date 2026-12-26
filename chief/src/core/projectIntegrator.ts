@@ -8,21 +8,20 @@ import type {
   MergedBranchRecord,
   ProjectIntegration,
 } from "../types.js";
-import { resolveRepoCheckout } from "./gitGuard.js";
+import { resolveRepoCheckout, runGitAsync, type RepoCheckoutInfo } from "./gitGuard.js";
 import { discoverRepoHarness } from "./verifyGate.js";
 
 const execFileAsync = promisify(execFile);
 
-function runGitSync(cwd: string, args: string[], augmentedPath?: string, trimLeading = true): string | null {
+function runGitSync(cwd: string, args: string[], augmentedPath?: string): string | null {
   try {
-    const raw = execFileSync("git", args, {
+    return execFileSync("git", args, {
       cwd,
       encoding: "utf8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "ignore"],
       env: augmentedPath ? { ...process.env, PATH: augmentedPath } : process.env,
-    });
-    return trimLeading ? raw.trim() : raw.trimEnd();
+    }).trim();
   } catch {
     return null;
   }
@@ -32,15 +31,15 @@ function runGitSync(cwd: string, args: string[], augmentedPath?: string, trimLea
  * Lists modified files in a thread's checkout/worktree relative to repo root:
  * union of committed diff (`baseRef...HEAD`) + uncommitted working-tree changes.
  */
-export function listThreadChangedFiles(
+export async function listThreadChangedFiles(
   repoPath: string,
   baseRef: string,
   augmentedPath?: string
-): string[] {
+): Promise<string[]> {
   if (!fs.existsSync(repoPath)) return [];
   const files = new Set<string>();
 
-  const diffOut = runGitSync(repoPath, ["diff", "--name-only", `${baseRef}...HEAD`], augmentedPath);
+  const diffOut = await runGitAsync(repoPath, ["diff", "--name-only", `${baseRef}...HEAD`], augmentedPath);
   if (diffOut) {
     for (const line of diffOut.split("\n")) {
       const f = line.trim();
@@ -48,7 +47,7 @@ export function listThreadChangedFiles(
     }
   }
 
-  const statusOut = runGitSync(repoPath, ["status", "--porcelain"], augmentedPath, false);
+  const statusOut = await runGitAsync(repoPath, ["status", "--porcelain"], augmentedPath);
   if (statusOut) {
     for (const line of statusOut.split("\n")) {
       if (line.length < 4) continue;
@@ -71,11 +70,12 @@ const ACTIVE_OVERLAP_STATES = new Set(["working", "waiting_approval", "waiting_i
  * (Two threads sharing the exact same working directory are handled once by checkout collision guard,
  * never reported as self-overlaps on every dirty file.)
  */
-export function detectSiblingFileOverlaps(
+export async function detectSiblingFileOverlaps(
   projectThreads: ManagedThread[],
   baseRef: string,
-  augmentedPath?: string
-): FileOverlapWarning[] {
+  augmentedPath?: string,
+  resolveFn: (cwd: string) => RepoCheckoutInfo | null = (cwd) => resolveRepoCheckout(cwd, augmentedPath)
+): Promise<FileOverlapWarning[]> {
   const candidates = projectThreads.filter(
     (t) => t.repoPath && ACTIVE_OVERLAP_STATES.has(t.state)
   );
@@ -85,7 +85,7 @@ export function detectSiblingFileOverlaps(
   const threadsByCheckout = new Map<string, ManagedThread[]>();
   for (const t of candidates) {
     if (!t.repoPath) continue;
-    const top = resolveRepoCheckout(t.repoPath, augmentedPath)?.topLevel ?? t.repoPath;
+    const top = resolveFn(t.repoPath)?.topLevel ?? t.repoPath;
     const list = threadsByCheckout.get(top) ?? [];
     list.push(t);
     threadsByCheckout.set(top, list);
@@ -101,7 +101,7 @@ export function detectSiblingFileOverlaps(
   >();
 
   for (const [checkoutTop, group] of threadsByCheckout.entries()) {
-    const files = listThreadChangedFiles(checkoutTop, baseRef, augmentedPath);
+    const files = await listThreadChangedFiles(checkoutTop, baseRef, augmentedPath);
     for (const f of files) {
       let entry = fileMap.get(f);
       if (!entry) {

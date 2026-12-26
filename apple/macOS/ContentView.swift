@@ -265,7 +265,7 @@ struct SidebarView: View, SidebarType {
     @State private var pointerInside = false
     @State private var projectsNumber = 0   // the zach style's "06 · PROJECTS": after PromptSections' (NextSectionNumber)
     @AppStorage("tasksView") private var tasksView = false
-    @ObservedObject private var chief = ChiefClient.shared
+    @ObservedObject private var chief = ChiefClient.shared.badge
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -300,17 +300,10 @@ struct SidebarView: View, SidebarType {
                             if !tierShut {
                                 ForEach(tier.repos, id: \.id) { section in
                                     let shut = folded.contains(section.id)
-                                    if theme.user.sectionRules || theme.user.rightTitles {
-                                        zachGroupHeader(section, folded: shut, indent: indent,
-                                                        underTier: tierHeaders && section.id == tier.repos.first?.id,
-                                                        tabs: section.ids.compactMap { byId[$0] })
-                                    } else {
-                                        tabGroupHeader(section, folded: shut, indent: indent)
-                                    }
+                                    groupHeader(section, folded: shut, indent: indent,
+                                                underTier: tierHeaders && section.id == tier.repos.first?.id,
+                                                tabs: section.ids.compactMap { byId[$0] })
                                     if !shut {
-                                        if section.group != .shell {
-                                            projectChiefRow(section, indent: indent)
-                                        }
                                         ForEach(section.ids.compactMap { byId[$0] }) { tab in
                                             tabRow(tab, groupName: section.group.name, indent: indent, dormant: tier.tier == .dormant)
                                         }
@@ -683,86 +676,41 @@ struct SidebarView: View, SidebarType {
         }
     }
 
-    /// The repo's name and how many tabs it has, one step in under its tier's header.
-    private func tabGroupHeader(_ section: TabSection, folded: Bool, indent: CGFloat) -> some View {
-        HStack(spacing: 4) {
-            Text(section.group.name)
-                .foregroundStyle(Typography.shared.sidebarSecondary)
-                .lineLimit(1).truncationMode(.tail)
-            Text(folded ? "▸ \(section.ids.count)" : "\(section.ids.count)").foregroundStyle(.tertiary)
-            Spacer(minLength: 0)
-            if folded { foldedStatus(section.urgency) }
-            groupPlusGlyph(hovered: hoverTabGroup == section.id)
+    /// The repo's row, one step in under its tier's header: a click opens its Chief, the chevron folds it.
+    private func groupHeader(_ section: TabSection, folded: Bool, indent: CGFloat, underTier: Bool, tabs: [TabModel]) -> some View {
+        let user = theme.user, hovered = hoverTabGroup == section.id, hasChief = section.group != .shell
+        let note = hasChief ? chief.notes[section.group.key] : nil
+        let fold = { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
+        return FolderRow(
+            name: section.group.name, emoji: user.rightTitles && user.emoticons ? tabs.first?.emoji : nil,
+            path: tabs.first?.opts.cwd,
+            count: section.ids.count, folded: folded, hovered: hovered,
+            open: hasChief ? { controller.openChief(projectKey: section.group.key) } : nil,
+            selected: hasChief && controller.showChief && controller.chiefProjectKey == section.group.key,
+            note: note, indent: indent, underTier: underTier, fold: fold
+        ) {
+            zachFoldedDot(folded: folded, urgency: section.urgency, tabs: tabs, dormant: section.tier == .dormant)
+        } plus: { // past the dot column too (16 pt + the stack's 6) where it follows the "+"
+            groupPlusTarget(section, hovered: hovered, inset: user.rightTitles ? 34 : user.sectionRules ? 12 : 10, reach: note == nil ? 28 : 11)
         }
-        .font(ui(10))
-        .padding(.leading, 10 + indent).padding(.trailing, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 2)
-        .contentShape(Rectangle())
-        .overlay(alignment: .trailing) { groupPlusTarget(section, hovered: hoverTabGroup == section.id, inset: 10) }
         .onHover { inside in
             if inside { hoverTabGroup = section.id } else if hoverTabGroup == section.id { hoverTabGroup = nil }
         }
-        .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
         .contextMenu {
+            Button(folded ? "Unfold" : "Fold", action: fold)
+            if hasChief { Button("Open Chief") { controller.openChief(projectKey: section.group.key) } }
+            Divider()
             groupSessionMenu(section)
             Divider()
             foldAllMenu
         }
-    }
-
-    /// The zach style's repo header: a hairline over it (sectionRules), the repo's symbol before its
-    /// name (rightTitles), 11.5 pt. `underTier`: straight under a tier header, so it sits closer.
-    private func zachGroupHeader(_ section: TabSection, folded: Bool, indent: CGFloat, underTier: Bool, tabs: [TabModel]) -> some View {
-        let user = theme.user
-        let hovered = hoverTabGroup == section.id
-        return VStack(alignment: .leading, spacing: 0) {
-            if user.sectionRules { Rectangle().fill(ZachInk.rule).frame(height: 1).padding(.bottom, 4) }
-            HStack(spacing: user.rightTitles ? 6 : 4) {
-                if user.rightTitles, user.emoticons, let first = tabs.first {
-                    FolderSymbol(emoji: first.emoji, path: first.opts.cwd, size: 11, name: section.group.name)
-                }
-                Text(section.group.name)
-                    .foregroundStyle(theme.muted)
-                    .lineLimit(1).truncationMode(.tail)
-                Text(folded ? "▸ \(section.ids.count)" : "\(section.ids.count)").foregroundStyle(theme.faint)
-                Spacer(minLength: 0)
-                if !user.rightTitles { zachFoldedDot(folded: folded, urgency: section.urgency, tabs: tabs, dormant: section.tier == .dormant) }
-                groupPlusGlyph(hovered: hovered)
-                // last, in the rows' dot column
-                if user.rightTitles { zachFoldedDot(folded: folded, urgency: section.urgency, tabs: tabs, dormant: section.tier == .dormant) }
-            }
-            .font(ui(user.sectionRules || user.chromeSizes ? 11.5 : 10))
-        }
-        .padding(.leading, 10 + indent).padding(.trailing, 12)
-        .padding(.top, user.sectionRules ? (underTier ? 3 : 7) : 8)
-        .padding(.bottom, 2)
-        .contentShape(Rectangle())
-        // past the dot column too (16 pt + the stack's 6) where it follows the "+"
-        .overlay(alignment: .trailing) { groupPlusTarget(section, hovered: hovered, inset: user.rightTitles ? 34 : 12) }
-        .onHover { inside in
-            if inside { hoverTabGroup = section.id } else if hoverTabGroup == section.id { hoverTabGroup = nil }
-        }
-        .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
-        .contextMenu {
-            groupSessionMenu(section)
-            Divider()
-            foldAllMenu
-        }
-    }
-
-    /// A group header's "+" as drawn: always laid out, shown on hover, so the header never changes size under
-    /// the pointer. It takes no clicks itself; `groupPlusTarget` over the header's end does.
-    private func groupPlusGlyph(hovered: Bool) -> some View {
-        Text("+").font(ui(12)).frame(height: 11)
-            .foregroundStyle(.secondary)
-            .opacity(hovered ? 1 : 0)
     }
 
     /// What a click on a group's "+" hits: the header's trailing end at its full height, reaching 20 pt left of
     /// the 8 pt glyph, so a click that lands beside the "+" starts a session and doesn't fold the group.
-    /// `inset`: from the header's trailing edge to the glyph's.
-    private func groupPlusTarget(_ section: TabSection, hovered: Bool, inset: CGFloat) -> some View {
+    /// `inset`: from the header's trailing edge to the glyph's. `reach`: from there to its left end, less where
+    /// Chief's words stand.
+    private func groupPlusTarget(_ section: TabSection, hovered: Bool, inset: CGFloat, reach: CGFloat) -> some View {
         Button {   // a click chooses; ⌥-click is agy at once
             if NSEvent.modifierFlags.contains(.option) { newSession(in: section, agent: .agy); return }
             PointerMenu.show([("New Claude Session", { newSession(in: section, agent: .claude) }),
@@ -770,7 +718,7 @@ struct SidebarView: View, SidebarType {
                              + (nycProject(in: section).map { p in [("New agy Session in NYC", { newNYCSession(in: section, project: p) })] } ?? [])
                              + [("New Codex Session", { newSession(in: section, agent: .codex) })])
         } label: {
-            Color.clear.frame(width: inset + 28).frame(maxHeight: .infinity).contentShape(Rectangle())
+            Color.clear.frame(width: inset + reach).frame(maxHeight: .infinity).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("new session in \(section.group.name): click to choose claude, agy or codex\n⌥-click for agy")
@@ -778,94 +726,8 @@ struct SidebarView: View, SidebarType {
         .allowsHitTesting(hovered)
     }
 
-    /// Compact per-project Chief orchestrator row pinned at the top of each repo group in the sidebar.
-    private func projectChiefRow(_ section: TabSection, indent: CGFloat) -> some View {
-        let proj = chief.project(forKey: section.group.key)
-        let selected = controller.showChief && controller.chiefProjectKey == section.group.key
-        let overlapCount = proj?.overlapWarnings.count ?? 0
-        let openCount = proj?.openDecisionCount ?? 0
-        let mergedCount = proj?.mergedBranches.count ?? 0
-
-        let statusSummary: String = {
-            if overlapCount > 0 { return "chief · \(overlapCount) overlap" }
-            if openCount > 0 { return "chief · \(openCount) needs you" }
-            if let st = proj?.status {
-                switch st {
-                case .green where mergedCount > 0: return "chief · \(mergedCount) merged"
-                case .fixing: return "chief · fixing"
-                case .merging, .verifying: return "chief · verifying"
-                case .conflict: return "chief · conflict"
-                case .failed: return "chief · failed"
-                default: break
-                }
-            }
-            return "chief"
-        }()
-
-        let dotColor: Color = {
-            if overlapCount > 0 || openCount > 0 || proj?.status == .conflict || proj?.status == .failed {
-                return .orange
-            }
-            if proj?.status == .green && mergedCount > 0 { return .green }
-            if proj?.status == .fixing || proj?.status == .merging || proj?.status == .verifying {
-                return theme.accentColor
-            }
-            return Color.primary.opacity(0.28)
-        }()
-
-        let statusStyle: AnyShapeStyle = selected
-            ? AnyShapeStyle(Color.primary)
-            : (openCount > 0 || overlapCount > 0 ? AnyShapeStyle(Color.orange) : theme.muted)
-        let titleStyle: AnyShapeStyle = selected ? AnyShapeStyle(Color.primary) : theme.muted
-
-        return Button {
-            controller.openChief(projectKey: section.group.key)
-        } label: {
-            HStack(spacing: 6) {
-                if theme.user.rightTitles {
-                    Text(statusSummary)
-                        .font(ui(10.5, bold: selected || openCount > 0 || overlapCount > 0))
-                        .foregroundStyle(statusStyle)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text("orchestrator")
-                        .font(ui(11, bold: selected))
-                        .foregroundStyle(titleStyle)
-                        .lineLimit(1)
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 6, height: 6)
-                } else {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 6, height: 6)
-                    Text(statusSummary)
-                        .font(ui(10.5, bold: selected || openCount > 0 || overlapCount > 0))
-                        .foregroundStyle(statusStyle)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                }
-            }
-            .padding(.leading, 10 + indent)
-            .padding(.trailing, 12)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(selected ? Color.primary.opacity(theme.isDark ? 0.14 : 0.10) : Color.clear)
-                    .padding(.horizontal, 4)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Open Project Chief for \(section.group.name): spawn concurrent ideas, track file overlaps, and integrate into chief/integrate")
-    }
-
     @ViewBuilder
     private func groupSessionMenu(_ section: TabSection) -> some View {
-        if section.group != .shell {
-            Button("Open Project Chief") { controller.openChief(projectKey: section.group.key) }
-            Divider()
-        }
         Button("New Claude Session") { newSession(in: section, agent: .claude) }
         Button("New agy Session") { newSession(in: section, agent: .agy) }
         if let p = nycProject(in: section) {
@@ -1894,7 +1756,7 @@ struct FooterBar: View {
                                 btn("tasks", on: tasksView && !controller.showChief, help: "task board: project tasks, checklists, decisions  ⌘⌥K") {
                                     controller.showBoard = false; controller.showChief = false; tasksView.toggle()
                                 }
-                                btn("chief", on: controller.showChief, help: "chief orchestrator: goals, batched decisions, all runtimes  ⌘⇧M") {
+                                btn("chief", on: controller.showChief, help: "chief: give it jobs, see what it is doing and what needs you  ⌘⇧M") {
                                     controller.showBoard = false; tasksView = false
                                     if controller.showChief && controller.chiefProjectKey != nil {
                                         controller.chiefProjectKey = nil
@@ -2017,14 +1879,13 @@ struct FooterBar: View {
 private struct FooterViewSwitch: View {
     @ObservedObject var controller: KnifeWindowController
     @ObservedObject var tab: TabModel
-    @ObservedObject private var chief = ChiefClient.shared
+    @ObservedObject private var chief = ChiefClient.shared.badge
     @Binding var chatView: Bool
     @Binding var tasksView: Bool
     let paper: Color
 
     var body: some View {
         let isMulti = tab.isMultiAgent
-        let chiefCount = chief.openDecisionCount
         HStack(spacing: -1) {
             Button {
                 controller.showBoard = false; controller.showChief = false; tasksView = false
@@ -2052,7 +1913,7 @@ private struct FooterViewSwitch: View {
             .buttonStyle(FootButtonStyle(on: tasksView && !controller.showChief, paper: paper))
             .help("task board: project tasks, checklists, decisions  ⌘⌥K")
 
-            Button {
+            ChiefFootButton(needsYou: chief.needsYou, on: controller.showChief, paper: paper) {
                 controller.showBoard = false; tasksView = false
                 if controller.showChief && controller.chiefProjectKey != nil {
                     controller.chiefProjectKey = nil
@@ -2060,13 +1921,23 @@ private struct FooterViewSwitch: View {
                     controller.chiefProjectKey = nil
                     controller.showChief.toggle()
                 }
-            } label: {
-                Text(chiefCount > 0 ? "chief \(chiefCount)" : "chief")
-                    .monospacedDigit()
             }
-            .buttonStyle(FootButtonStyle(on: controller.showChief, paper: paper))
-            .help("chief orchestrator: goals, batched decisions, all runtimes  ⌘⇧M")
         }
+    }
+}
+
+/// The bottom bar's "chief", with how many things need him.
+struct ChiefFootButton: View {
+    let needsYou: Int
+    let on: Bool
+    let paper: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Text(needsYou > 0 ? "chief \(needsYou)" : "chief").monospacedDigit() }
+            .buttonStyle(FootButtonStyle(on: on, paper: paper))
+            .help((needsYou > 0 ? "chief: \(ChiefWords.needYou(needsYou))" : "chief: give it jobs, see what it is doing and what needs you") + "  ⌘⇧M")
+            .accessibilityLabel(needsYou > 0 ? "chief, \(ChiefWords.needYou(needsYou))" : "chief")
     }
 }
 

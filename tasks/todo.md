@@ -880,3 +880,26 @@ accounts they should be their own column". Tree snapshot from before: `refs/back
 - [x] KnifeKit 93/93; installed over 1.4.60 (Eddie's OK), previous app: `Knife Terminal-backup-20261224-195034.zip`. Not relaunched, not committed
 - [ ] After Eddie relaunches, by hand: cost appears after a reply, "this tab" follows the tab, ⌥⌘U, alerts muted ↔ on
 - Cursor's CLI reports no usage: that column links to cursor.com. Codex and agy report no dollar cost.
+
+# Chief for iPhone (2026-12-25)
+
+Spec: `docs/superpowers/specs/2026-12-25-chief-phone-design.md`. Eddie: "do all of it", native iOS, notifications built in, MacBook first, HQ mini only when it sleeps.
+Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktrees/chief-phone*`; builds stay on the SSD (main disk had 16 GB free).
+
+- [x] 0. Snapshot of the uncommitted knife-2 work + Chief on `chief-phone`; bundle in `~/Library/Application Support/Knife Terminal/`
+- [x] 0b. Spec, shared model `ChiefTalk.swift` + tests
+- [x] 1. (214 tests; live run with a real Chief and agent, iCloud faked) Chief daemon: `jobs` mode, question + errand kinds, `job.*` socket calls, `chief job` CLI, repeat collision alerts stopped
+- [x] 2. Mac bridge in Knife: iCloud ↔ chief.sock, claim, lease, freshness, roles (merged; 158 KnifeKit tests; fakes only, real iCloud still to prove)
+- [x] 3. iPhone app `Chief`: record, threads, approvals, notifications (merged; 50 unit tests, 2 skipped; runs in the "Chief iPhone" simulator, `-ChiefDemo home` for sample data)
+- [x] 3b. Signed and installed on EC PRO, 2026-12-25 (Eddie signed in to Xcode). Real iCloud save from the phone works since 12:11: `Invalid bundle ID for container` went away after un-ticking and re-ticking the container on the com.zelig.chief App ID (developer.apple.com, team Zelig), then a rebuild with a fresh profile
+- [x] 3c. (merged, seen in pictures, Eddie approved the install; clicking still to check) Knife's Chief screen: Eddie, 2026-12-25: "this is confusing", "i have no idea what they want me to do". Being redone on `chief-phone-mac`; show him before installing
+- [x] 4. Eddie said yes 2026-12-25, once the tests pass: chief.sqlite columns + `job_events`, iCloud `ChiefZone` types. Copy the database file first. Still to ask: replacing Knife on the MacBook, anything on the mini
+- [ ] 5. (installed 2026-12-25, see `install.log` in `~/Library/Application Support/Knife Terminal/install-2026-12-25/`; check it, then) `jobs` mode, five real requests from the phone
+- [x] 5b. Phone update installed 2026-12-25 22:01 (new icon, no notifications). Knife for iPhone needs its own rebuild for Chief's alert texts
+- [ ] 6. Mini: Knife signed for the Zelig iCloud container + Chief as `backup`; test with the MacBook asleep
+- [ ] 7. Connect `im-department` for company work
+- [ ] Knife: an unknown command-line argument should print a line and exit, and a second copy under the same bundle id should refuse to
+      restore tabs or clear iCloud records while the first is running (a stray `--help` did both on 2026-12-25)
+
+- [x] Chief for iPhone sends no notifications (Eddie, 2026-12-25): no permission prompt, badge or toggle, and it tells iCloud to delete the "chief-alerts" subscription each time it starts. Macs still write ChiefAlert records; nothing reads them.
+- [x] Dropped: Eddie had the phone app removed from his iPhone on 2026-12-26 ("not that useful"). Commands go through EC Pad's AI project now.

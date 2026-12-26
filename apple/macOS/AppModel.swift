@@ -91,6 +91,7 @@ final class AppModel: ObservableObject {
         }
         if !Instance.isSecondary {
             ChiefClient.shared.start()
+            ChiefBridge.shared.start()
             NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
                 Task { @MainActor in
                     ChiefClient.shared.notifyFocus(tabId: AppModel.shared.frontWindow()?.activeId, appActive: true)
@@ -124,7 +125,7 @@ final class AppModel: ObservableObject {
     /// Whether this app publishes to iCloud at all. A second Knife (another Claude account) never
     /// syncs: the phone mirror and the job runner are the main app's, and two publishers would
     /// collide on tab ids (both instances on one Mac share Manifest.tabIdBase).
-    private static var syncAllowed: Bool { hasCloudKitEntitlement && !Instance.isSecondary }
+    static var syncAllowed: Bool { hasCloudKitEntitlement && !Instance.isSecondary }
 
     func checkSocket() { socket?.rebindIfNeeded() }
 

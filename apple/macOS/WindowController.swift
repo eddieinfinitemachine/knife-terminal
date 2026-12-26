@@ -8,7 +8,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     @Published var activeId: Int?
     @Published var showBoard = false
     @Published var showChief = false
-    /// When non-nil, `ChiefView` opens scoped strictly to this repo's `TabGroupID.key` (Per-Project Chief).
+    /// The folder whose Chief is shown (its `TabGroupID.key`); nil: all of them.
     @Published var chiefProjectKey: String? = nil
     /// The new-project sheet that's up, if one is (NewProject.swift).
     @Published var projectSheet: ProjectSheet?

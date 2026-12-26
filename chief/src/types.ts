@@ -10,7 +10,35 @@ export type ThreadState =
   | "done";
 
 export type AutonomyPref = "auto" | "hands_off";
-export type OperatingMode = "shadow" | "live";
+/**
+ * shadow: watch only. jobs: act on work the owner handed to Chief, watch everything else. live: act everywhere.
+ */
+export type OperatingMode = "shadow" | "jobs" | "live";
+
+/** code: own worktree, verified, reviewed. question: read-only. errand: runs in the project folder or home. */
+export type GoalKind = "code" | "question" | "errand";
+
+export type JobEventType = "started" | "progress" | "question" | "approval" | "result" | "stopped";
+
+export interface JobEvent {
+  seq: number;
+  conversationId: string;
+  goalId: string | null;
+  type: JobEventType;
+  payload: Record<string, unknown>;
+  at: number;
+}
+
+/** What a phone job is waiting to hear. An approval can only be given on the phone. */
+export interface OpenQuestion {
+  goalId: string;
+  conversationId: string;
+  messageId: string;
+  type: "question" | "approval";
+  text: string;
+  choices: string[];
+  exact: string | null;
+}
 
 export type GoalStatus =
   | "queued"
@@ -152,6 +180,12 @@ export interface GoalRecord {
   status: GoalStatus;
   summary: string | null;
   prUrl: string | null;
+  kind: GoalKind;
+  /** Set for work submitted from the phone. */
+  conversationId: string | null;
+  requestId: string | null;
+  /** The agent session (Claude session, agy conversation, Codex thread) that follow-ups resume. */
+  sessionId: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -237,6 +271,8 @@ export interface ObservedThread {
   pendingToolCommand?: string | null;
   transcriptBytes?: number | null;
   hasActiveWriter?: boolean;
+  /** A short-lived background run (usage poll, one-line describe), not a session anyone works in. */
+  isHelper?: boolean;
   lastSummary: string | null;
   updatedAt: number;
 }
@@ -286,4 +322,5 @@ export interface ChiefSnapshot {
   threads: ManagedThread[];
   decisions: DecisionRecord[];
   recentAudit: AuditEntry[];
+  questions?: OpenQuestion[];
 }

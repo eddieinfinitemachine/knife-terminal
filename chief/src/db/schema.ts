@@ -135,4 +135,21 @@ export function initSchema(db: DatabaseSync): void {
   };
   addColIfMissing("goals", "project_key", "TEXT");
   addColIfMissing("threads", "project_key", "TEXT");
+
+  // Phone jobs (2026-12-25). Every column is ignored by older builds, whose INSERTs name their columns.
+  addColIfMissing("goals", "kind", "TEXT NOT NULL DEFAULT 'code'");
+  addColIfMissing("goals", "conversation_id", "TEXT");
+  addColIfMissing("goals", "request_id", "TEXT");
+  addColIfMissing("goals", "session_id", "TEXT");
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_goals_request_id ON goals(request_id) WHERE request_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS job_events (
+      seq INTEGER PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      goal_id TEXT,
+      type TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `);
 }

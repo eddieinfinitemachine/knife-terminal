@@ -147,13 +147,21 @@ final class ChiefModelsTests: XCTestCase {
         )
         let t1 = ChiefThread(id: "t1", runtime: .claude, host: "knife-tab", nativeId: "s1", projectKey: "github.com/im/platform", title: "Hearts", state: .working)
         let t2 = ChiefThread(id: "t2", runtime: .agy, host: "knife-tab", nativeId: "a1", projectKey: "github.com/im/other", title: "Other", state: .working)
-        let d1 = ChiefDecision(id: "d1", threadId: "t1", kind: .hardStop, title: "stop", detail: "deploy")
-        let d2 = ChiefDecision(id: "d2", threadId: "t2", kind: .productCall, title: "other", detail: "x")
 
-        let snap = ChiefSnapshot(projects: [projA], threads: [t1, t2], decisions: [d1, d2])
+        let snap = ChiefSnapshot(projects: [projA], threads: [t1, t2])
         let scoped = snap.scoped(to: "github.com/im/platform")
         XCTAssertEqual(scoped.project?.repoName, "platform")
         XCTAssertEqual(scoped.threads.map(\.id), ["t1"])
-        XCTAssertEqual(scoped.decisions.map(\.id), ["d1"])
+    }
+
+    func testJobsModeDecodesAndLeavesHisTabsAlone() throws {
+        func mode(_ raw: String) throws -> ChiefMode { try JSONDecoder().decode([ChiefMode].self, from: Data("[\"\(raw)\"]".utf8))[0] }
+        XCTAssertEqual(try mode("jobs"), .jobs)
+        XCTAssertEqual(try mode("something newer"), .shadow)
+        var his = ChiefThread(id: "a", runtime: .claude, host: "knife-tab", nativeId: "s", knifeTabId: 1, title: "his", state: .idle)
+        let snap = { (t: ChiefThread) in ChiefSnapshot(mode: .jobs, threads: [t]) }
+        XCTAssertFalse(ChiefFreeze.shouldSuppressAutoAnswer(tabId: 1, connected: true, snapshot: snap(his), nowMs: 1_000_000))
+        his.goalId = "goal_1"
+        XCTAssertTrue(ChiefFreeze.shouldSuppressAutoAnswer(tabId: 1, connected: true, snapshot: snap(his), nowMs: 1_000_000))
     }
 }

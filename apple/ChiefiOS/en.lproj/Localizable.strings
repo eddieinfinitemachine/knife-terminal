@@ -1,0 +1,6 @@
+/* CloudKit alert push: %1$@ is the thread's title */
+"CHIEF_ALERT_TITLE" = "%1$@";
+/* CloudKit alert push: %1$@ is what happened, in one line */
+"CHIEF_ALERT_BODY" = "%1$@";
+/* Knife shares this iCloud container, and iOS gives each app the other's alerts: without a text here, the bare key is shown */
+"KNIFE_ALERT" = "Knife: %1$@";

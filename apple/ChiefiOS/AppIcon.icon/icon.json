@@ -1,0 +1,78 @@
+{
+  "fill": {
+    "solid": "srgb:0.74902,0.22745,0.13333,1.00000"
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.10980,0.10980,0.11373,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "lighting": "individual",
+      "specular": false,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      },
+      "layers": [
+        {
+          "image-name": "beads.svg",
+          "name": "beads",
+          "glass": false
+        },
+        {
+          "image-name": "band.svg",
+          "name": "band",
+          "glass": false
+        },
+        {
+          "image-name": "face.svg",
+          "name": "face",
+          "glass": false
+        },
+        {
+          "image-name": "hair.svg",
+          "name": "hair",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.29020,0.22745,0.20784,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "tips.svg",
+          "name": "tips",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.88627,0.34118,0.23137,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "feathers.svg",
+          "name": "feathers",
+          "glass": false
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

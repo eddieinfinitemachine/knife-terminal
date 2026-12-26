@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         if CKNotification(fromRemoteNotificationDictionary: userInfo) != nil {
             AppModel.shared.sync?.remotePushReceived()
+            ChiefBridge.shared.pushReceived()
         }
     }
 
@@ -107,6 +108,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         shell.addItem(.separator())
         shell.addItem(withTitle: "Share Everything with Another Mac…", action: #selector(shareZone), keyEquivalent: "").target = self
         shell.addItem(withTitle: "Leave Shared Mac", action: #selector(leaveHostZone), keyEquivalent: "").target = self
+        if ChiefBridge.available { // not the second app: it has no iCloud
+            shell.addItem(.separator())
+            let phone = NSMenu(title: "Chief Phone Requests")
+            for (title, role) in [("Off", TalkMachineRole.off), ("This Mac Does the Work", .primary), ("Stand In When the Main Mac Sleeps", .backup)] {
+                let item = phone.addItem(withTitle: title, action: #selector(setChiefPhoneRole(_:)), keyEquivalent: "")
+                item.target = self; item.representedObject = role.rawValue
+            }
+            phone.addItem(.separator())
+            phone.addItem(withTitle: "", action: #selector(chiefPhoneStatus), keyEquivalent: "").target = self // titled by validateMenuItem
+            shell.addItem(withTitle: "Chief Phone Requests", action: nil, keyEquivalent: "").submenu = phone
+        }
         main.addItem(withTitle: "Shell", action: nil, keyEquivalent: "").submenu = shell
 
         let edit = NSMenu(title: "Edit")
@@ -219,6 +231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func invite() { if let t = front?.activeTab { Collab.shared.invite(t) } }
     @objc private func shareZone() { Collab.shared.shareZone() }
     @objc private func leaveHostZone() { Collab.shared.leaveHostZone() }
+    @objc private func setChiefPhoneRole(_ sender: NSMenuItem) {
+        guard let role = (sender.representedObject as? String).flatMap(TalkMachineRole.init) else { return }
+        ChiefBridge.shared.set(role)
+    }
+    @objc private func chiefPhoneStatus() {} // a line to read, always greyed out
     @objc private func closeTab() {
         // ⌘W in a mini popout closes the popout
         if let key = NSApp.keyWindow, let mini = AppModel.shared.minis.first(where: { $0.window == key }) {
@@ -311,6 +328,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         if item.action == #selector(setAppearance(_:)), let raw = item.representedObject as? String {
             item.state = AppModel.shared.theme.mode.rawValue == raw ? .on : .off
+        }
+        if item.action == #selector(setChiefPhoneRole(_:)) {
+            item.state = ChiefBridge.role.rawValue == item.representedObject as? String ? .on : .off
+        }
+        if item.action == #selector(chiefPhoneStatus) {
+            item.title = ChiefBridge.role == .off ? "Not Taking Requests" : ChiefBridge.shared.status.line
+            return false
         }
         if item.action == #selector(historyBack) { return front?.canStepHistory(-1) ?? false }
         if item.action == #selector(historyForward) { return front?.canStepHistory(1) ?? false }
