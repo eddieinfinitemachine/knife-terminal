@@ -921,3 +921,13 @@ Joseph: "'stick' my last query to the top of knife window when the command line 
 - [x] The rail's jump no longer stops at Claude Code's pinned row instead of the prompt itself
 - [x] `--qa sticky` (clicks included, and `--replay` of a real claude's output)
 - [ ] By hand in the installed app: drag the window by the strip, hover for the whole prompt
+
+# A color for a whole project in the sidebar (2026-12-26)
+
+Joseph: "allow me to set a color for a whole project in sidebar". Branch `feat/project-color`.
+
+- [x] Right-click › Project Color on a project's header, any of its tabs, or its row in the project list: the named colors, Custom Color…, Default to clear
+- [x] Drawn faintly behind the header, its tabs, its row and its recent chats; its icons take the color unless they have their own
+- [x] Kept per repo with the typography settings, so clones and worktrees share it; unset by default
+- [x] `--qa type --projects` (with `--clicks`: sets and clears it through the real menus)
+- [ ] By hand in the installed app: Custom Color…, and dragging tabs and projects that have a color
