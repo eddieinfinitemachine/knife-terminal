@@ -902,4 +902,4 @@ Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktree
       restore tabs or clear iCloud records while the first is running (a stray `--help` did both on 2026-12-25)
 
 - [x] Chief for iPhone sends no notifications (Eddie, 2026-12-25): no permission prompt, badge or toggle, and it tells iCloud to delete the "chief-alerts" subscription each time it starts. Macs still write ChiefAlert records; nothing reads them.
-- [ ] (installed 2026-12-25 22:01 and started in the background, which unregisters the phone for pushes; he still has to open it once, because `stopAlerts()` only runs while the app is in front) See that no alert arrives after a request.
+- [x] Dropped: Eddie had the phone app removed from his iPhone on 2026-12-26 ("not that useful"). Commands go through EC Pad's AI project now.
