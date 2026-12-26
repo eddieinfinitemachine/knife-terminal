@@ -377,7 +377,7 @@ struct SidebarView: View, SidebarType {
                         .foregroundStyle(labelInk(theme.muted))
                         .padding(.horizontal, 10).padding(.vertical, 4)
                     }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize() // .borderlessButton draws only the "+"
 
                     PromptSections(controller: controller, repo: activeRepo, firstNumber: theme.user.numberedLabels
                                    ? (TabGroups.showsTierHeaders(controller.tabTiers) ? controller.tabTiers.count : 0) + 1 : nil)
