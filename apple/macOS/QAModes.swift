@@ -17,7 +17,8 @@ import KnifeKit
 //   Knife Terminal --qa usage <out.png> [--live] [--width N] [--dark|--light] [--scale S]
 //   Knife Terminal --qa recap <transcript.jsonl>
 //   Knife Terminal --qa new-project <out.png> [--live] [--query Q] [--dark|--light]   (the sidebar button and both sheets)
-//   Knife Terminal --qa type <out.png> [--custom] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
+//   Knife Terminal --qa type <out.png> [--custom] [--emoji] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
+//   Knife Terminal --qa changelog <out.png> [--person NAME] [--dark|--light]   (this build's own history)
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
 //   Knife Terminal --qa chief-bridge   (a phone, two Macs and two stand-in Chiefs, in memory: no iCloud, no daemon)
 
@@ -36,10 +37,11 @@ enum QAModes {
         case "recap"?: exit(recap(Array(rest.dropFirst())))
         case "agy-titles"?: exit(AgyTitles.qa())
         case "type"?: exit(typography(Array(rest.dropFirst())))
+        case "changelog"?: exit(changelog(Array(rest.dropFirst())))
         case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         case "chief-bridge"?: exit(chiefBridge())
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--clicks] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge")
             exit(2)
         }
     }
@@ -241,6 +243,11 @@ enum QAModes {
             p.iconTints = [Typography.iconKey(tabs[0].opts.cwd): "Red", Typography.iconKey(tabs[1].opts.cwd): "#FF00FF"]
         }
         type.prefs = p
+        // volatile, like prefs: never written to the app's own settings
+        UserDefaults.standard.setVolatileDomain([FolderIcons.key: args.contains("--emoji") ? "emoji" : "symbols"], forName: UserDefaults.argumentDomain)
+        for icon in AppIconChoice.allCases {
+            print("qa type: app icon \(icon.name): \(icon.asset.map { NSImage(named: $0).map { "\($0.size)" } ?? "MISSING" } ?? "built in")")
+        }
         let term = tabs[3].view
         theme.style(terminal: term)
         print("qa type: terminal \(term.font.fontName) \(term.font.pointSize) pt, text \(term.nativeForegroundColor.hex ?? "?"), dark \(theme.isDark)")
@@ -309,6 +316,19 @@ enum QAModes {
         let view: KnifeTermView
         func makeNSView(context: Context) -> KnifeTermView { view }
         func updateNSView(_ v: KnifeTermView, context: Context) {}
+    }
+
+    // ─── changelog ───
+
+    private static func changelog(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa changelog: give an output .png path"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let log = ChangelogWindow.bundled()
+        for p in log.people { print("qa changelog: \(p.name) \(p.changes.count)") }
+        let size = NSSize(width: 620, height: 680)
+        return snapshot(NSHostingView(rootView: ChangelogView(log: log, person: value("--person", in: args))
+            .frame(width: size.width, height: size.height)), size: size, to: out, label: "qa changelog")
     }
 
     // ─── new project ───

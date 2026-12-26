@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import KnifeKit
 
 /// The panel on the right: font, size and text color for the sidebar and the command line, and the icons'
 /// color. Every control applies as it's used; "reset" on a section shows once something in it is changed.
@@ -7,6 +8,8 @@ struct TypographyPanel: View {
     @ObservedObject private var type = Typography.shared
     @ObservedObject private var theme = AppModel.shared.theme
     @AppStorage("typePanel") private var shown = false
+    @AppStorage(FolderIcons.key) private var folderIcons = FolderIcons.emoji
+    @AppStorage(AppIconChoice.key) private var appIcon = AppIconChoice.standard
 
     var body: some View {
         ScrollView {
@@ -61,9 +64,25 @@ struct TypographyPanel: View {
 
     @ViewBuilder private var icons: some View {
         let own = type.prefs.iconTints?.count ?? 0
-        section("icons", changed: own > 0 || type.prefs.iconTint != nil) {
+        section("icons", changed: own > 0 || type.prefs.iconTint != nil || folderIcons != .emoji || appIcon != .standard) {
             type.prefs.iconTint = nil; type.prefs.iconTints = nil
+            folderIcons = .emoji; appIcon = .standard
         }
+        row("folder") {
+            Picker("Folder icons", selection: $folderIcons) { ForEach(FolderIcons.allCases, id: \.self) { Text($0.name) } }
+                .labelsHidden().pickerStyle(.segmented)
+        }
+        if folderIcons == .symbols { iconColor(own: own) }
+        if !Instance.isSecondary { // the second app is told apart by its icon
+            row("app") {
+                Picker("App icon", selection: $appIcon) { ForEach(AppIconChoice.allCases, id: \.self) { Text($0.name) } }
+                    .labelsHidden().pickerStyle(.segmented)
+                    .onChange(of: appIcon) { DockIcon.apply() }
+            }
+        }
+    }
+
+    @ViewBuilder private func iconColor(own: Int) -> some View {
         row("color") {
             Menu {
                 Button("Same as Text") { type.prefs.iconTint = nil }
@@ -100,7 +119,7 @@ struct TypographyPanel: View {
 
     private func row<C: View>(_ label: String, @ViewBuilder _ control: () -> C) -> some View {
         HStack(spacing: 8) {
-            Text(label).font(mono(11)).frame(width: 38, alignment: .leading)
+            Text(label).font(mono(11)).frame(width: 44, alignment: .leading)
             control().controlSize(.small)
             Spacer(minLength: 0)
         }

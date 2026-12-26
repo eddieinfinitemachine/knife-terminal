@@ -56,10 +56,18 @@ targets:
         buildPhase: resources
       - path: AppIcon.icon
         buildPhase: resources
+      - path: AppIconBlack.icon
+        buildPhase: resources
     dependencies:
       - package: SwiftTerm
       - package: Sparkle
       - package: KnifeKit
+    postBuildScripts:
+      # every build: the history moves without any source changing. The output is named so the app is signed after it.
+      - name: Changelog
+        script: '"$SRCROOT/changelog.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles: [$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/changelog.txt]
     info:
       path: macOS/Info.plist
       properties:
@@ -107,6 +115,7 @@ targets:
         ENABLE_APP_SANDBOX: NO
         COMBINE_HIDPI_IMAGES: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconBlack
       configs:
         # entitlements files are maintained by hand (not xcodegen-generated):
         # Debug adds icloud-container-environment=Production so dev builds see
@@ -124,6 +133,8 @@ targets:
       - path: Fonts
         buildPhase: resources
       - path: AppIcon.icon
+        buildPhase: resources
+      - path: AppIconBlack.icon
         buildPhase: resources
     dependencies:
       - package: KnifeKit
@@ -163,6 +174,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(KNIFE_IOS_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconBlack
         CODE_SIGN_ENTITLEMENTS: $(KNIFE_IOS_ENTITLEMENTS)
       configs:
         Debug:

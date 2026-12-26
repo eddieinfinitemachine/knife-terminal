@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
         AppModel.shared.theme.apply()
+        DockIcon.apply()
         AppModel.shared.start()
     }
 
@@ -68,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if !Instance.isSecondary { // the second app is built from source (make install-mac-2), not from the appcast
             appMenu.addItem(withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = updaterController
         }
+        appMenu.addItem(withTitle: "Changelog", action: #selector(showChangelog), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Typography…", action: #selector(toggleTypePanel), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
@@ -213,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private var front: KnifeWindowController? { AppModel.shared.frontWindow() }
+    @objc private func showChangelog() { ChangelogWindow.shared.show() }
     @objc private func newProject() { NewProject.ask(.create) }
     @objc private func pullProject() { NewProject.ask(.pull) }
     @objc private func adoptFolder() { NewProject.pickFolder() }

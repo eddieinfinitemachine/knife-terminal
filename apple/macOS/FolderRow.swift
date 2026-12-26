@@ -35,7 +35,7 @@ struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
             HStack(spacing: 0) {
                 Button(action: open ?? fold) {
                     HStack(spacing: user.rightTitles ? 6 : 4) {
-                        if let emoji { FolderSymbol(emoji: emoji, path: path, size: 11, name: name) }
+                        if let emoji { FolderSymbol(emoji: emoji, path: path, size: 11, name: name, emojiWidth: 16) }
                         Text(name).lineLimit(1).truncationMode(.tail)
                             .foregroundStyle(selected ? AnyShapeStyle(.primary) : zach ? theme.muted : AnyShapeStyle(.secondary))
                         Text("\(count)").foregroundStyle(zach ? theme.faint : AnyShapeStyle(.tertiary)).fixedSize()

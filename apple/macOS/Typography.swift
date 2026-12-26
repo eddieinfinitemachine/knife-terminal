@@ -206,19 +206,39 @@ extension EnvironmentValues {
     }
 }
 
-/// A folder's icon: the SF Symbol for its emoji, in its own color. Right-click it to choose the color.
+/// The app's icon while it runs (Typography › icons). macOS keeps no alternate icon for an app that has
+/// quit, so the Dock and the Finder show the built-in one again then.
+@MainActor
+enum DockIcon {
+    static func apply() {
+        guard !Instance.isSecondary else { return } // the second app is told apart by its icon
+        NSApp.applicationIconImage = AppIconChoice.current.asset.flatMap { NSImage(named: $0) } // nil: the built-in one
+    }
+}
+
+/// A folder's icon: its emoji, or the SF Symbol for it in the folder's own color (Typography › icons).
+/// Right-click a symbol to choose the color.
 struct FolderSymbol: View {
     let emoji: String
     let path: String?
     var size: CGFloat = 12
     var name: String? = nil     // what the color panel's title calls it
+    var emojiWidth: CGFloat? = nil  // a column for the emoji, at scale 1
     @ObservedObject private var type = Typography.shared
     @Environment(\.inSidebar) private var inSidebar
+    @AppStorage(FolderIcons.key) private var icons = FolderIcons.emoji
 
     var body: some View {
-        let size = inSidebar ? size * type.sidebarScale : size
+        let scale = inSidebar ? type.sidebarScale : 1
+        switch icons {
+        case .emoji: Text(emoji).font(.system(size: size * scale)).frame(width: emojiWidth.map { $0 * scale })
+        case .symbols: symbol(size * scale)
+        }
+    }
+
+    private func symbol(_ size: CGFloat) -> some View {
         let key = Typography.iconKey(path)
-        Image(systemName: Emoji.symbol(for: emoji))
+        return Image(systemName: Emoji.symbol(for: emoji))
             .font(.system(size: size))
             .foregroundStyle(type.tint(key).map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary))
             .frame(width: size * 1.5) // one width for every symbol, so names line up
@@ -260,5 +280,9 @@ struct IconColorItems: View {
 struct IconColorMenu: View {
     let path: String?
     var name: String? = nil
-    var body: some View { Menu("Icon Color") { IconColorItems(key: Typography.iconKey(path), name: name) } }
+    @AppStorage(FolderIcons.key) private var icons = FolderIcons.emoji
+
+    var body: some View {
+        if icons == .symbols { Menu("Icon Color") { IconColorItems(key: Typography.iconKey(path), name: name) } } // an emoji has its own
+    }
 }

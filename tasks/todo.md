@@ -903,3 +903,10 @@ Work happens on branch `chief-phone` in `/Volumes/Macbook Pro SSD/Code/.worktree
 
 - [x] Chief for iPhone sends no notifications (Eddie, 2026-12-25): no permission prompt, badge or toggle, and it tells iCloud to delete the "chief-alerts" subscription each time it starts. Macs still write ChiefAlert records; nothing reads them.
 - [x] Dropped: Eddie had the phone app removed from his iPhone on 2026-12-26 ("not that useful"). Commands go through EC Pad's AI project now.
+
+# Changelog, and Joseph's changes to Eddie as settings (2026-12-26)
+
+- [x] Knife Terminal › Changelog: history by person, written into the app from git at build time (`apple/changelog.sh`)
+- [x] Where Joseph's look replaced Eddie's, a setting that defaults to Eddie's: folder icons (emoji | symbols), app icon (white | black), Mac and iPhone
+- [x] Joseph's finished work merged in: new project, typography, sidebar opacity, npm Claude detection
+- Left out, still in progress in other worktrees: last-query header (`feat/sticky-prompt`), default model for new tabs (`feat/default-model`)
