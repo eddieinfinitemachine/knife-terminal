@@ -19,6 +19,7 @@ import KnifeKit
 //   Knife Terminal --qa new-project <out.png> [--live] [--query Q] [--dark|--light]   (the sidebar button and both sheets)
 //   Knife Terminal --qa type <out.png> [--custom] [--contrast] [--emoji] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
 //   Knife Terminal --qa changelog <out.png> [--person NAME] [--dark|--light]   (this build's own history)
+//   Knife Terminal --qa sticky <out.png> [--replay raw.bytes --prompt "text"] [--width N] [--height N] [--dark|--light]   (the pinned prompt; clicks it too)
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
 //   Knife Terminal --qa chief-bridge   (a phone, two Macs and two stand-in Chiefs, in memory: no iCloud, no daemon)
 
@@ -38,6 +39,7 @@ enum QAModes {
         case "agy-titles"?: exit(AgyTitles.qa())
         case "type"?: exit(typography(Array(rest.dropFirst())))
         case "changelog"?: exit(changelog(Array(rest.dropFirst())))
+        case "sticky"?: exit(sticky(Array(rest.dropFirst())))
         case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         case "chief-bridge"?: exit(chiefBridge())
         default:
@@ -332,6 +334,126 @@ enum QAModes {
         let size = NSSize(width: 620, height: 680)
         return snapshot(NSHostingView(rootView: ChangelogView(log: log, person: value("--person", in: args))
             .frame(width: size.width, height: size.height)), size: size, to: out, label: "qa changelog")
+    }
+
+    // ─── the pinned prompt ───
+
+    private final class OffScreenWindow: NSWindow {
+        override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r } // else AppKit brings it onto a screen
+    }
+
+    /// The app's own window and layout with one terminal in it, off every screen. `--replay` feeds what a real
+    /// `claude` wrote to a pty of the printed size. Without it, frames shaped like Claude Code's: the prompt on
+    /// screen, pushed off, then a click on the strip answered the way Claude Code answers its paging keys.
+    private static func sticky(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa sticky: give an output .png path"); return 2 }
+        let size = NSSize(width: value("--width", in: args).flatMap(Double.init) ?? 1000,
+                          height: value("--height", in: args).flatMap(Double.init) ?? 420)
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let rails = PromptRails.shared
+        let tab = TabModel(id: 990_200, opts: TabOptions(cwd: "/tmp", title: "sticky", lastActivity: Date()))
+        defer { tab.terminate() }
+        let view = tab.view, controller = KnifeWindowController(bounds: NSRect(origin: .zero, size: size))
+        var sent: [String] = [], onSend: ((String) -> Void)?
+        view.remoteSend = { let s = String(decoding: $0, as: UTF8.self); sent.append(s); onSend?(s) } // nothing reaches the shell
+        AppModel.shared.theme.style(terminal: view)
+        controller.tabs = [tab]; controller.activeId = tab.id
+        let window = OffScreenWindow( // styled like the app's (WindowController)
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.appearance = NSApp.appearance
+        guard let host = controller.window?.contentView else { return 1 } // the app's whole ContentView
+        controller.window?.contentView = nil
+        controller.window = window
+        window.contentView = host
+        window.setFrame(NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size), display: true)
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        func settle(_ s: Double = 0.6) {
+            let end = Date().addingTimeInterval(s)
+            while Date() < end {
+                if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.03), inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+            }
+        }
+        func shoot(_ path: String) {
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+            if let ctx = NSGraphicsContext(bitmapImageRep: rep) { // the terminal's own background is its layer's: not in the picture
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                view.nativeBackgroundColor.setFill(); host.bounds.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            print("qa sticky: wrote \(path)")
+        }
+        settle(1)
+        let t = view.getTerminal()
+        print("qa sticky: terminal \(t.cols)×\(t.rows)")
+        if let path = value("--replay", in: args) {
+            guard let raw = FileManager.default.contents(atPath: path) else { print("qa sticky: can’t read \(path)"); return 1 }
+            view.feed(byteArray: [UInt8](raw)[...])
+            view.scheduleLinkScan()
+            settle()
+            rails.take([RailPrompt(id: "p", text: value("--prompt", in: args) ?? "the last prompt")], for: tab)
+            settle()
+            print("qa sticky: pinned \(view.promptPosition.offTop), fullscreen \(t.isCurrentBufferAlternate)")
+            shoot(out)
+            return 0
+        }
+
+        let prompt = "i want you to 'stick' my last query to the top of knife window when the command line responses push it off screen, and keep it to two lines at most even when what I typed runs on for a good deal longer than that does, like this one"
+        let rule = String(repeating: "─", count: t.cols), body = t.rows - 4
+        func draw(_ rows: [String]) {
+            let all = (rows + Array(repeating: "", count: max(0, body - rows.count))).prefix(body) + [rule, "❯ ", rule, "  ⏵⏵ auto mode on"]
+            view.feed(text: "\u{1b}[?1049h\u{1b}[H" + all.map { String($0.prefix(t.cols)) + "\u{1b}[K" }.joined(separator: "\r\n") + "\u{1b}[\(body + 2);3H")
+            view.scheduleLinkScan()
+        }
+        let reply = (1...60).map { "  line \($0) of the reply" }
+        var ok = true
+        func expect(_ what: String, _ pass: Bool) { print("qa sticky: \(pass ? "ok  " : "FAIL") \(what)"); ok = ok && pass }
+
+        draw(["❯ " + prompt, "", "⏺ On it."]); settle()
+        rails.take([RailPrompt(id: "p", text: prompt)], for: tab); settle()
+        expect("not pinned while it's on screen", !view.promptPosition.offTop)
+        shoot(out.replacingOccurrences(of: ".png", with: "-before.png"))
+        draw(Array(reply.suffix(body))); settle()
+        expect("pinned once it's pushed off", view.promptPosition.offTop)
+        rails.take([RailPrompt(id: "p", text: prompt)], for: tab); settle() // the refresh found no claude here and cleared it
+        shoot(out)
+
+        let find = NSMenuItem(); find.tag = NSTextFinder.Action.showFindInterface.rawValue
+        view.performTextFinderAction(find); settle(0.3)
+        expect("out of the find bar's way", view.findBarVisible && !view.promptPosition.offTop)
+        find.tag = NSTextFinder.Action.hideFindInterface.rawValue
+        view.performTextFinderAction(find); settle(0.3)
+        rails.take([RailPrompt(id: "p", text: prompt)], for: tab); settle()
+        expect("and back after", !view.findBarVisible && view.promptPosition.offTop)
+
+        // Claude Code answers PgUp with its own pinned row first, then the prompt itself
+        var page = 0
+        onSend = { s in
+            guard s == "\u{1b}[5~" else { return }
+            page += 1
+            draw(page < 3 ? ["❯ " + prompt] + reply.prefix(body - 1) : ["", "✻ Brewed", "", "❯ " + prompt, ""] + reply.prefix(body - 5))
+        }
+        let depth = value("--depth", in: args).flatMap(Double.init) ?? 10 // from the top: 10 is under the titlebar, 40 is clear of it
+        print("qa sticky: strip \(view.promptPosition.stripHeight) pt, clicking \(depth) pt down")
+        func event(_ kind: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: NSPoint(x: host.bounds.width / 2, y: host.bounds.height - depth), modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                               eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        NSApp.postEvent(event(.leftMouseUp), atStart: false) // queued first, as in `type --clicks`
+        NSApp.sendEvent(event(.leftMouseDown))
+        settle(1.6)
+        expect("a click pages up to it", sent.first == "\u{1b}[1;5F" && page == 3)
+        expect("and lights its own row", view.selection.active && view.selection.start.row == 3)
+        expect("then it isn't pinned", !view.promptPosition.offTop)
+        return ok ? 0 : 1
     }
 
     // ─── new project ───

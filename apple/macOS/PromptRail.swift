@@ -72,9 +72,15 @@ final class PromptRails: ObservableObject {
                 return RailPrompt.list(chat.msgs)
             }.value
             for k in lists.keys where AppModel.shared.tab(k) == nil { lists[k] = nil } // closed tabs
-            guard AppModel.shared.tab(id) != nil, lists[id] ?? [] != list else { return }
-            lists[id] = list.isEmpty ? nil : list
+            if let tab = AppModel.shared.tab(id) { take(list, for: tab) }
         }
+    }
+
+    func take(_ list: [RailPrompt], for tab: TabModel) {
+        guard lists[tab.id] ?? [] != list else { return }
+        lists[tab.id] = list.isEmpty ? nil : list
+        tab.view.latestPrompt = list.last?.text
+        tab.view.placePrompt()
     }
 
     /// Bring prompt `i` back on screen. The chat view scrolls to it; the terminal finds it in its
@@ -119,7 +125,9 @@ final class PromptRails: ObservableObject {
         for _ in 0..<400 {
             guard me == hunt, controller.activeTab === tab else { return }
             let t = view.getTerminal()
-            let rows = (0..<t.rows).map { t.getLine(row: $0)?.translateToString(trimRight: true) ?? "" }
+            // the top row left out: scrolled up, Claude Code pins the prompt there itself, which isn't the prompt
+            // (a page is half a screen, so the real one can't pass by on that row alone)
+            let rows = (0..<t.rows).map { $0 == 0 ? "" : t.getLine(row: $0)?.translateToString(trimRight: true) ?? "" }
             if let y = RailSearch.screenRow(rows, snippet: snippet, skip: t.buffer.y) {
                 return flash(view, row: t.getTopVisibleRow() + y)
             }
@@ -258,5 +266,62 @@ struct PromptRail: View {
             .offset(x: -(Self.width + 4))
             .allowsHitTesting(false)
         }
+    }
+}
+
+// ─── Your latest prompt, pinned ───
+// Once a reply has pushed the prompt you last sent off the top of the terminal, it stays there as a strip:
+// two lines at most, the whole of it on hover, a click to go back to it. Like the rail it floats, so the
+// terminal never reflows. It gives way while the prompt is on screen, and while you're scrolled up in
+// fullscreen Claude Code, which pins one itself.
+
+struct StickyPromptStrip: View {
+    @ObservedObject var controller: KnifeWindowController
+    let tab: TabModel
+    @ObservedObject var position: KnifeTermView.PromptPosition
+    @ObservedObject private var rails = PromptRails.shared
+    @ObservedObject private var theme = AppModel.shared.theme
+    @AppStorage("sidebarCollapsed") private var collapsed = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if position.offTop, let list = rails.lists[tab.id], let prompt = list.last {
+                let jump = { rails.jump(list, list.count - 1, in: tab, controller: controller) }
+                StickyPromptLabel(text: prompt.text, tab: tab, clearOfButtons: collapsed && !theme.user.chatHeader)
+                    .onAppear { position.onClick = jump } // see KnifeTermView.stripMouse
+                    .onChange(of: list) { position.onClick = jump }
+                    .help(String(prompt.text.prefix(2000)))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(.default, jump)
+                    .accessibilityLabel("Your last prompt: \(StickyPrompt.label(prompt.text))")
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { position.stripHeight = $0 }
+        .onDisappear { position.stripHeight = 0 }
+        // the hook that said a prompt was sent can beat it to the transcript: by now it's there
+        .onChange(of: position.offTop) { if position.offTop { rails.refresh(tab) } }
+    }
+}
+
+/// Set in the terminal's own face and colors, so it reads as the row itself stuck to the edge.
+struct StickyPromptLabel: View {
+    let text: String
+    let tab: TabModel
+    let clearOfButtons: Bool // no sidebar: the window's buttons sit over this corner
+
+    var body: some View {
+        let ink = Color(nsColor: tab.view.nativeForegroundColor)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text("❯ ").foregroundStyle(ink.opacity(0.5))
+            Text(StickyPrompt.label(text)).foregroundStyle(ink).lineLimit(2).truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .font(Font(tab.view.font as CTFont))
+        .padding(.leading, clearOfButtons ? 76 : 6).padding(.trailing, PromptRail.width + 8).padding(.vertical, 7)
+        .background(ink.opacity(0.07))
+        .background(Color(nsColor: tab.view.nativeBackgroundColor))
+        .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.15)).frame(height: 1) }
+        .contentShape(Rectangle())
     }
 }
