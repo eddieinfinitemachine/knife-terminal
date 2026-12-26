@@ -95,6 +95,8 @@ struct ChiefView: View {
         case .openApp(let name): NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/\(name).app"))
         case .resolve(let how): client.settle(ask, how)
         case .choose(let choice): client.answer(ask, choice)
+        case .approve: client.approve(ask)
+        case .decline: client.decline(ask)
         case .chooseProject: break // a menu: `choose`
         case .drop: client.drop(ask)
         case .stop: if let job = client.snapshot.goals.first(where: { $0.id == ask.goalId }) { client.stop(job) }

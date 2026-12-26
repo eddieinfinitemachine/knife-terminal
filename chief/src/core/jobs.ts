@@ -353,13 +353,13 @@ export class JobService {
     const thread = dec?.threadId ? this.store.getThread(dec.threadId) : null;
     if (!dec || dec.status !== "open") return;
     if (!approved) {
-      this.store.resolveDecision(dec.id, "dismissed", "Declined on the phone", this.nowFn());
+      this.store.resolveDecision(dec.id, "dismissed", "Declined", this.nowFn());
       this.tellWorker(goal.id, `He declined "${message.title}". Do not do it, in this or any other way.`);
       return;
     }
     const same = thread !== null && thread.state === "waiting_approval" && thread.lastScreenHash === message.screenHash;
     const pressed = same && (await this.host.pressEnter(thread));
-    this.store.resolveDecision(dec.id, pressed ? "approved" : "expired", pressed ? "Approved on the phone" : "The prompt had changed", this.nowFn());
+    this.store.resolveDecision(dec.id, pressed ? "approved" : "expired", pressed ? "Approved" : "The prompt had changed", this.nowFn());
     if (!pressed) this.progress(goal, "That changed before your approval arrived, so nothing was run.");
   }
 
@@ -590,7 +590,7 @@ export class JobService {
       const approved = mine.find((m) => m.status === "approved");
       if (approved) {
         this.saveMessage({ ...approved, status: "used", usedBy: callId });
-        return { decision: "allow", reason: "Approved by Eddie on his phone, once" };
+        return { decision: "allow", reason: "Approved by Eddie, once" };
       }
       if (mine.some((m) => m.status === "declined" && m.turn === this.state(goal.id).turn))
         return { decision: "deny", reason: "He declined this. Do not do it in any other way; finish without it and say what was left out." };
@@ -1024,7 +1024,7 @@ export class JobService {
       return;
     }
     if (this.openMessages(goalId).length > 0) {
-      this.store.updateGoal(goalId, { status: "needs_you", summary: "Waiting for you on your phone." }, this.nowFn());
+      this.store.updateGoal(goalId, { status: "needs_you", summary: "Waiting for your answer." }, this.nowFn());
       return;
     }
     if (goal.kind === "code" && out.ok) {

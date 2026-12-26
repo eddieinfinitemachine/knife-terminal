@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import KnifeKit
+import LocalAuthentication
 
 /// What the sidebar and the bottom bar show of Chief. On its own, and set only when it differs: Chief's
 /// snapshot changes every 2 s, and the sidebar must not redraw for that.
@@ -147,6 +148,36 @@ final class ChiefClient: ObservableObject {
             return
         }
         send("job.answer", ["conversationId": conversation, "messageId": ask.id, "text": text], busy: ask.id) { [weak self] ok in
+            if ok { self?.snapshot.questions.removeAll { $0.messageId == ask.id } }
+        }
+    }
+
+    /// A yes counts only after Touch ID or his password, and only for the text that was on screen when he gave it.
+    func approve(_ ask: ChiefAsk) {
+        guard let exact = ask.quote, ask.showsAll, !busy.contains(ask.id) else { return }
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+            problem = "Approving needs Touch ID or a password on this Mac. Nothing was approved."
+            return
+        }
+        busy.insert(ask.id)
+        Task {
+            let yes = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "approve this: \(ChiefWords.short(ask.sentence, 80))")) ?? false
+            busy.remove(ask.id)
+            guard yes else { return }
+            guard snapshot.questions.first(where: { $0.messageId == ask.id })?.exact == exact else {
+                problem = "That changed or was already settled, so nothing was approved."
+                return
+            }
+            settleApproval(ask, approved: true)
+        }
+    }
+
+    func decline(_ ask: ChiefAsk) { settleApproval(ask, approved: false) }
+
+    private func settleApproval(_ ask: ChiefAsk, approved: Bool) {
+        guard let conversation = ask.conversationId else { return }
+        send("job.answer", ["conversationId": conversation, "messageId": ask.id, "approved": approved], busy: ask.id) { [weak self] ok in
             if ok { self?.snapshot.questions.removeAll { $0.messageId == ask.id } }
         }
     }

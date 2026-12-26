@@ -13,6 +13,9 @@ public struct ChiefAsk: Identifiable, Equatable, Sendable {
         case resolve(String)
         /// Answers a phone job's question with this choice.
         case choose(String)
+        /// Says yes to exactly what `quote` shows, after Touch ID or his password. / Says no.
+        case approve
+        case decline
         case chooseProject
         case drop
         case stop
@@ -37,6 +40,8 @@ public struct ChiefAsk: Identifiable, Equatable, Sendable {
     /// The exact command, question or failure; `isCode` sets it in the code font.
     public var quote: String?
     public var isCode = false
+    /// The quote is never cut short: he is saying yes to all of it.
+    public var showsAll = false
     /// He can write an answer; `suggestion` is what the field starts with.
     public var takesAnswer = false
     public var suggestion: String?
@@ -184,16 +189,22 @@ extension ChiefSnapshot {
 
     private func ask(_ q: ChiefQuestion) -> ChiefAsk {
         let goal = goal(q.goalId)
-        let job = goal.map { "“\(ChiefWords.short($0.asked))”" } ?? "a job from your phone"
+        let job = goal.map { "“\(ChiefWords.short($0.asked))”" } ?? "a job you gave Chief"
         var ask = ChiefAsk(id: q.messageId, goalId: q.goalId, conversationId: q.conversationId, projectKey: key(of: goal),
                            sentence: q.text, explains: "", choices: [])
         if q.type == "approval" {
-            ask.explains = "This is for \(job). Approve or decline it on your phone, or stop the whole job here."
-            ask.quote = q.exact
             ask.isCode = true
-            ask.choices = [.init("Stop the Job", .stop)]
+            if let exact = q.exact, !exact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ask.explains = "This is for \(job). Approving lets its agent do exactly this, once. If you decline, it finishes without it."
+                ask.quote = exact
+                ask.showsAll = true
+                ask.choices = [.init("Approve", .approve), .init("Decline", .decline), .init("Stop the Job", .stop)]
+            } else { // nothing to read, so nothing to say yes to
+                ask.explains = "This is for \(job). It didn’t say what it would do, so it can’t be approved. If you decline, it finishes without it."
+                ask.choices = [.init("Decline", .decline), .init("Stop the Job", .stop)]
+            }
         } else {
-            ask.explains = "This is for \(job). Your answer goes to its agent; no need to answer on your phone too."
+            ask.explains = "This is for \(job). Your answer goes to its agent; it goes on from there."
             ask.takesAnswer = true
             ask.choices = q.choices.map { .init($0, .choose($0)) }
         }

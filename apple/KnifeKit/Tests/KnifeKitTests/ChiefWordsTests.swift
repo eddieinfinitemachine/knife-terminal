@@ -44,12 +44,22 @@ final class ChiefWordsTests: XCTestCase {
             XCTAssertNotNil(ask.projectKey, ask.id)
             assertPlain(ask.sentence, ask.explains, ask.choices.map(\.title).joined(separator: " "))
         }
+        XCTAssertEqual(asks[1].choices.map(\.act), [.approve, .decline, .stop])
+        XCTAssertEqual(asks[1].quote, "To: Joe")
+        XCTAssertTrue(asks[1].showsAll, "he is never asked to approve text that is cut short")
         XCTAssertEqual(asks[2].sentence, "The agent in “Sales page” wants your OK to do this")
         XCTAssertEqual(asks[2].choices, [.init("Open the Tab", .openTab(1))])
         XCTAssertEqual(asks[3].suggestion, "Green")
         XCTAssertEqual(asks[6].sentence, "“Fix the date filter” is finished and passed its checks")
         XCTAssertEqual(snap.note(for: "p", asks: asks, nowMs: 0), .init(words: "11 need you", needsYou: true))
         XCTAssertNil(snap.note(for: "other", asks: asks, nowMs: 0))
+    }
+
+    func testAnApprovalWithoutItsTextCanOnlyBeDeclined() {
+        for exact in [nil, "", " \n"] {
+            let q = ChiefQuestion(goalId: "g", conversationId: "c", messageId: "m", type: "approval", text: "Send this email?", exact: exact)
+            XCTAssertEqual(ChiefSnapshot(goals: [job], questions: [q]).asks()[0].choices.map(\.act), [.decline, .stop])
+        }
     }
 
     func testAnAskIsGoneWhenItsPromptIs() {

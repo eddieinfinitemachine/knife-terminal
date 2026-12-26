@@ -312,7 +312,7 @@ public struct ChiefQuestion: Codable, Equatable, Sendable {
     public var goalId: String
     public var conversationId: String
     public var messageId: String
-    /// "question", or "approval", which only the phone can give.
+    /// "question", or "approval": yes or no to `exact`, word for word.
     public var type: String
     public var text: String
     public var choices: [String]

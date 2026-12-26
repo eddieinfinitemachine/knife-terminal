@@ -178,7 +178,13 @@ struct ChiefFace: View {
         let written = answer.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 8 * scale) {
             Text(ask.sentence).font(ui(13.5 * scale, bold: true)).fixedSize(horizontal: false, vertical: true)
-            if let quote = ask.quote, !quote.isEmpty {
+            if let quote = ask.quote, !quote.isEmpty, ask.showsAll {
+                Text(quote)
+                    .font(Font.custom("JetBrainsMono-Regular", size: 11.5 * scale))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) { Rectangle().fill(line).frame(width: 2) }
+            } else if let quote = ask.quote, !quote.isEmpty {
                 Text(quote)
                     .font(ask.isCode ? Font.custom("JetBrainsMono-Regular", size: 11.5 * scale) : ui(12.5 * scale))
                     .lineLimit(8).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -221,7 +227,7 @@ struct ChiefFace: View {
                         ForEach(snapshot.projects) { p in Button(p.repoName) { actions.choose(ask, p.projectKey) } }
                     }
                 } else {
-                    button(choice.title, main: first && choice.id == list.first?.id && choice.act != .stop) { actions.act(ask, choice.act) }
+                    button(choice.title, main: first && choice.id == list.first?.id && choice.act != .stop && choice.act != .decline) { actions.act(ask, choice.act) }
                 }
             }
         }
@@ -262,7 +268,7 @@ struct ChiefFace: View {
         let agent = worker?.runtime ?? ChiefRuntime(rawValue: job.preferredRuntime)
         let project = projectKey == nil ? snapshot.projects.first { $0.projectKey == job.projectKey || $0.repoPath == job.repoPath }?.repoName : nil
         let time = job.isActive ? ChiefWords.span(snapshot.ts - job.createdAt) : "\(ChiefWords.span(snapshot.ts - job.updatedAt)) ago"
-        let facts = [agent?.displayName, project, time, job.isFromPhone ? "from your phone" : nil].compactMap { $0 }.joined(separator: " · ")
+        let facts = [agent?.displayName, project, time, job.isFromPhone ? "from a note" : nil].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 4 * scale) {
             Text(job.asked).font(ui(13 * scale)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             if !job.isActive, let ending = job.summary, !ending.isEmpty {
