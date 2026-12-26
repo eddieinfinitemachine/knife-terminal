@@ -940,3 +940,9 @@ Joseph: "clicking + in a project should auto-create with my preferred model - th
 - [x] A project's `+`, `+ new tab` and ⌘T start it with no chooser; right-click a `+` for any model, that tab only
 - [x] Footer `claude on/off` becomes `new tabs: …`, which opens Settings
 - [ ] By hand in the installed app: click and right-click a project's `+`
+
+# iPhone: session titles on the left, as a setting (2026-12-26)
+
+- [x] Settings › Appearance › Session Titles: Right (default) or Left, under the repo's name, with the age beside the dot
+- [x] Seen in the Simulator with sample data: both sides, light, dark, largest text, dormant sessions; KnifeKit tests pass
+- [ ] On a real iPhone

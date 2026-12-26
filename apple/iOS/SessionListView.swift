@@ -11,6 +11,7 @@ struct SessionListView: View {
     @Environment(\.scenePhase) private var scenePhase
     private var palette: KnifePalette { .resolve(scheme, contrast: contrast) }
 
+    @AppStorage(SessionTitles.key) private var titles = SessionTitles.right
     @State private var now = Date()
     @State private var query = ""
     /// tab id → searchable chat text; rebuilt only when `store.tabs` changes.
@@ -474,12 +475,14 @@ struct SessionListView: View {
                             .frame(width: idx == 1 ? 140 : 108, height: 12)
                     }
                     HStack {
-                        Spacer()
+                        if titles == .right { Spacer() }
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(palette.surface)
                             .frame(width: idx == 0 ? 190 : 155, height: 14)
+                        if titles == .left { Spacer() }
                         Circle().fill(palette.surfaceRaised).frame(width: 7, height: 7)
                     }
+                    .padding(.leading, titles == .left ? 27 : 0)
                 }
             }
         }
@@ -670,7 +673,7 @@ struct ZachDotView: View {
     }
 }
 
-/// Fixed right-hand column so every row's right-aligned title ends on the exact same x axis.
+/// Fixed right-hand column so every row's status dot, and a right-aligned title's end, is on the exact same x axis.
 struct ZachDotColumn<Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View {
@@ -935,7 +938,7 @@ struct ZachRepoHeaderRow: View {
     }
 }
 
-// ─── Session Row (Right-aligned Title, Dormant Age, Fixed Dot Column, Solid Ink Active Bar) ───
+// ─── Session Row (Title Right-aligned or Under its Repo's Name, Dormant Age, Fixed Dot Column, Solid Ink Active Bar) ───
 
 private struct ZachRowButtonStyle: ButtonStyle {
     let isSelected: Bool
@@ -962,6 +965,7 @@ struct ZachSessionRow: View {
     let palette: KnifePalette
     let onSelect: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage(SessionTitles.key) private var titles = SessionTitles.right
 
     private var titleLines: Int { typeSize.isAccessibilitySize ? 4 : 2 }
 
@@ -978,22 +982,22 @@ struct ZachSessionRow: View {
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .center, spacing: 8) {
-                leadingMeta
-
-                Spacer(minLength: 8)
-
-                Text(displayTitle)
-                    .font(ui(15, bold: isSelected || tab.attention, relativeTo: .body))
-                    .foregroundStyle(titleColor)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(titleLines)
-                    .fixedSize(horizontal: false, vertical: true)
+                if titles == .right {
+                    meta
+                    Spacer(minLength: 8)
+                    title
+                } else {
+                    title
+                    Spacer(minLength: 0)
+                    if dormant || tab.share != nil || machine != nil { meta } // empty, it would still take a gap from the title
+                }
 
                 ZachDotColumn {
                     ZachDotView(kind: dot, palette: palette, onInkBar: isSelected)
                 }
             }
-            .padding(.leading, 18)
+            // on the left, under the repo's name in ZachRepoHeaderRow: 16 + the icon's 20 + 7
+            .padding(.leading, titles == .right ? 18 : 43)
             .padding(.trailing, 16)
             .padding(.vertical, 6)
             .frame(minHeight: KnifeMetrics.minTouchTarget)
@@ -1006,8 +1010,17 @@ struct ZachSessionRow: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    @ViewBuilder
-    private var leadingMeta: some View {
+    private var title: some View {
+        Text(displayTitle)
+            .font(ui(15, bold: isSelected || tab.attention, relativeTo: .body))
+            .foregroundStyle(titleColor)
+            .multilineTextAlignment(titles == .right ? .trailing : .leading)
+            .lineLimit(titleLines)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Its age when dormant, and whose or which Mac's it is.
+    private var meta: some View {
         HStack(spacing: 6) {
             if dormant, let last = tab.lastActivity ?? (tab.dormant == true ? nil : tab.updatedAt) {
                 Text(SessionGrouping.compactAge(last))
@@ -1351,6 +1364,7 @@ struct SettingsSyncSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(FolderIcons.key) private var folderIcons = FolderIcons.emoji
     @AppStorage(AppIconChoice.key) private var appIcon = AppIconChoice.standard
+    @AppStorage(SessionTitles.key) private var titles = SessionTitles.right
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -1375,6 +1389,9 @@ struct SettingsSyncSheet: View {
                 Section("Appearance") {
                     Picker("Folder Icons", selection: $folderIcons) {
                         ForEach(FolderIcons.allCases, id: \.self) { Text($0.name) }
+                    }
+                    Picker("Session Titles", selection: $titles) {
+                        ForEach(SessionTitles.allCases, id: \.self) { Text($0.name) }
                     }
                     Picker("App Icon", selection: $appIcon) {
                         ForEach(AppIconChoice.allCases, id: \.self) { Text($0.name) }
