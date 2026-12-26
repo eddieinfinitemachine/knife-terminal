@@ -880,3 +880,14 @@ accounts they should be their own column". Tree snapshot from before: `refs/back
 - [x] KnifeKit 93/93; installed over 1.4.60 (Eddie's OK), previous app: `Knife Terminal-backup-20261224-195034.zip`. Not relaunched, not committed
 - [ ] After Eddie relaunches, by hand: cost appears after a reply, "this tab" follows the tab, ⌥⌘U, alerts muted ↔ on
 - Cursor's CLI reports no usage: that column links to cursor.com. Codex and agy report no dollar cost.
+
+# Pin the last prompt to the top of the terminal (2026-12-26)
+
+Joseph: "'stick' my last query to the top of knife window when the command line responses push it off screen". Branch `feat/sticky-prompt`.
+
+- [x] `KnifeKit/StickyPrompt.swift` + 8 tests: finds the latest `❯` row on the terminal; pinned once it's above the screen
+- [x] `StickyPromptStrip` in `PromptRail.swift`: two lines at most, all of it on hover, click to go back, drag moves the window
+- [x] Steps aside for Claude Code's own pinned row (scrolled up in fullscreen), the find bar, an editor, a team tab
+- [x] The rail's jump no longer stops at Claude Code's pinned row instead of the prompt itself
+- [x] `--qa sticky` (clicks included, and `--replay` of a real claude's output)
+- [ ] By hand in the installed app: drag the window by the strip, hover for the whole prompt

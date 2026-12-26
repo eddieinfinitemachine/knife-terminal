@@ -154,6 +154,7 @@ private struct ActiveTabPane: View {
         } else {
             TerminalPane(controller: controller)
                 .padding(.leading, 6) // keep TUI list bullets off the separator line
+                .overlay(alignment: .top) { if !tab.isMultiAgent { StickyPromptStrip(controller: controller, tab: tab, position: tab.view.promptPosition) } }
                 .overlay(alignment: .bottomLeading) {
                     if tab.opts.guest != nil { RemoteNote(tab: tab, paper: paper) }
                 }
