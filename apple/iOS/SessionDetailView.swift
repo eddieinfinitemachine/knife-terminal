@@ -31,6 +31,9 @@ private struct SessionDetailContent: View {
     @State private var terminalMatchCount = 0
     @State private var terminalNearBottom = true
     @State private var terminalScrollToken = 0
+    @State private var remotePaging: RemotePageDirection?
+    @State private var remotePagedUp = false
+    @State private var remotePullHint: RemotePullHint?
     @State private var pinchBadgeSize: Int?
     @State private var hideTerminalPrompt = false
 
@@ -766,8 +769,11 @@ private struct SessionDetailContent: View {
     private func terminalView(_ tab: MirroredTab, _ msgs: [ChatMessage]) -> some View {
         let pending = pendingEchoes(tab, msgs, terminal: true)
         let prompt = screenPrompt(tab)
+        let decodedScreen = StyledScreen.decode(tab.styled)
+        let isAltScreen = decodedScreen?.altScreen == true
         let model = msgs.last { $0.model != nil }?.model
         let safeTermHit = terminalMatchCount > 0 ? ((findHitIndex % terminalMatchCount) + terminalMatchCount) % terminalMatchCount : 0
+        let showJumpButton = !terminalNearBottom || (isAltScreen && remotePagedUp)
 
         return ZStack(alignment: .bottom) {
             MirrorTextView(
@@ -779,9 +785,16 @@ private struct SessionDetailContent: View {
                 searchQuery: showFind ? findQuery : "",
                 activeHitIndex: safeTermHit,
                 scrollToBottomToken: terminalScrollToken,
+                pendingPageDirection: remotePaging,
                 lineRatio: $uiState.terminalLineRatio,
                 isNearBottom: $terminalNearBottom,
-                matchCount: $terminalMatchCount
+                matchCount: $terminalMatchCount,
+                onRemotePage: { dir in
+                    triggerRemotePage(dir, tab: tab, isAltScreen: isAltScreen)
+                },
+                onPullHint: { hint in
+                    remotePullHint = hint
+                }
             ) { newSize in
                 pinchBadgeSize = Int(round(newSize))
                 Task { @MainActor in
@@ -790,13 +803,41 @@ private struct SessionDetailContent: View {
                 }
             }
 
-            if !terminalNearBottom {
+            if showJumpButton {
                 jumpToLatestButton(hasUnread: false) {
+                    if isAltScreen && remotePagedUp {
+                        remotePagedUp = false
+                        remotePaging = .down
+                        store.send("\u{1b}[1;5F", to: tab)
+                    }
                     terminalScrollToken += 1
                     terminalNearBottom = true
                 }
                 .padding(.bottom, 10)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+            }
+
+            if let banner = remoteScrollBanner {
+                HStack(spacing: 6) {
+                    if remotePaging != nil {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: banner.symbol)
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    Text(banner.text)
+                        .font(ui(12, bold: true, relativeTo: .caption))
+                }
+                .foregroundStyle(banner.ready ? palette.canvas : palette.inkStrong)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(banner.ready ? palette.accent : palette.surfaceRaised))
+                .overlay(Capsule().stroke(palette.hairline, lineWidth: banner.ready ? 0 : 1))
+                .frame(maxHeight: .infinity, alignment: banner.top ? .top : .bottom)
+                .padding(banner.top ? .top : .bottom, banner.top ? 12 : (showJumpButton ? 58 : 12))
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
 
             if let pt = pinchBadgeSize {
@@ -813,7 +854,12 @@ private struct SessionDetailContent: View {
                     .allowsHitTesting(false)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: terminalNearBottom)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: showJumpButton)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: remotePullHint)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: remotePaging)
+        .onChange(of: tab.styled) { _, _ in
+            remotePaging = nil
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if showFind {
                 SessionFindBar(
@@ -887,9 +933,22 @@ private struct SessionDetailContent: View {
                     tab: tab,
                     showJobPicks: tab.title.hasPrefix("job:") && tab.attention,
                     multiSelect: prompt?.multiSelect == true,
+                    altScreen: isAltScreen,
+                    remotePagedUp: remotePagedUp,
                     palette: palette
                 ) { seq in
-                    store.send(seq, to: tab)
+                    if seq == "\u{1b}[5~" {
+                        triggerRemotePage(.up, tab: tab, isAltScreen: isAltScreen)
+                    } else if seq == "\u{1b}[6~" {
+                        triggerRemotePage(.down, tab: tab, isAltScreen: isAltScreen)
+                    } else if seq == "\u{1b}[1;5F" {
+                        remotePagedUp = false
+                        remotePaging = .down
+                        store.send(seq, to: tab)
+                        terminalScrollToken += 1
+                    } else {
+                        store.send(seq, to: tab)
+                    }
                 }
 
                 ComposerBar(
@@ -905,6 +964,40 @@ private struct SessionDetailContent: View {
         }
         .onChange(of: prompt?.title ?? "") { _, _ in
             hideTerminalPrompt = false
+        }
+    }
+
+    private var remoteScrollBanner: (text: String, symbol: String, ready: Bool, top: Bool)? {
+        if let dir = remotePaging {
+            return (
+                dir == .up ? "Scrolling up on Mac…" : "Scrolling down on Mac…",
+                dir == .up ? "arrow.up" : "arrow.down",
+                false,
+                dir == .up
+            )
+        }
+        switch remotePullHint {
+        case .up(let ready):
+            return (ready ? "Release to Scroll Up" : "Pull to Scroll Up", "arrow.up", ready, true)
+        case .down(let ready):
+            return (ready ? "Release to Scroll Down" : "Pull to Scroll Down", "arrow.down", ready, false)
+        case nil:
+            return nil
+        }
+    }
+
+    private func triggerRemotePage(_ dir: RemotePageDirection, tab: MirroredTab, isAltScreen: Bool) {
+        let seq = dir == .up ? "\u{1b}[5~" : "\u{1b}[6~"
+        remotePaging = dir
+        if isAltScreen && dir == .up { remotePagedUp = true }
+        let tabId = tab.id
+        let stamp = tab.styled
+        store.send(seq, to: tab)
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(5))
+            if remotePaging == dir && store.tabs.first(where: { $0.id == tabId })?.styled == stamp {
+                remotePaging = nil
+            }
         }
     }
 

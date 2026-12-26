@@ -83,7 +83,7 @@ struct ChatPane: View {
                 codex = chat?.codex ?? false
                 let recent = msgs.suffix(8).filter { $0.kind == .user }.map(\.text)
                 echoes.removeAll { e in e.sent.timeIntervalSinceNow < -30 || recent.contains(e.text) }
-                let b = UsageBar.parse(tab.view.styledScreen()); if bars != b { bars = b }
+                let b = UsageBar.parse(tab.view.styledScreen(includeScrollback: false)); if bars != b { bars = b }
                 let p = ScreenPrompt.parse(tab.view.plainScreen()); if prompt != p { prompt = p }
                 try? await Task.sleep(for: .seconds(1.5))
             }

@@ -25,9 +25,24 @@ public struct StyledScreen: Codable, Sendable {
     public var lastActivity: Date?
     /// Explicit dormant flag matching Mac's `TabTier` rule (24h window + urgency/ready).
     public var dormant: Bool?
+    /// Scrollback rows strictly above the live viewport (`lines`). Kept separate from `lines` so
+    /// `ansi()` (guest Mac mirroring), `UsageBar`, and `ScreenPrompt` stay scoped to the viewport
+    /// while iOS renders `allLines` for native scrollback.
+    public var scrollback: [[TermRun]]?
+    /// True when the terminal is in its alternate screen buffer (fullscreen TUIs like Claude Code,
+    /// vim, less), where history lives inside the program and scrolling requires Page Up / Page Down.
+    public var altScreen: Bool?
 
-    public init(lines: [[TermRun]], cursor: [Int]? = nil, lastActivity: Date? = nil, dormant: Bool? = nil) {
+    public init(lines: [[TermRun]], cursor: [Int]? = nil, lastActivity: Date? = nil, dormant: Bool? = nil,
+                scrollback: [[TermRun]]? = nil, altScreen: Bool? = nil) {
         self.lines = lines; self.cursor = cursor; self.lastActivity = lastActivity; self.dormant = dormant
+        self.scrollback = scrollback; self.altScreen = altScreen
+    }
+
+    /// Full scrollable terminal content: scrollback rows followed by the live viewport rows.
+    public var allLines: [[TermRun]] {
+        guard let scrollback, !scrollback.isEmpty else { return lines }
+        return scrollback + lines
     }
 
     public static let styleBold = 1
@@ -36,6 +51,42 @@ public struct StyledScreen: Codable, Sendable {
     public static let styleUnderline = 8
     public static let styleInverse = 16
     public static let trueColorFlag = 0x1_000_000
+
+    /// Approximate JSON size of one styled line, for enforcing a scrollback payload budget under CloudKit's 1 MB record cap.
+    public static func estimatedJSONBytes(of line: [TermRun]) -> Int {
+        line.reduce(4) { acc, run in
+            var n = run.t.utf8.count + 10
+            if run.f != nil { n += 10 }
+            if run.g != nil { n += 10 }
+            if run.s != nil { n += 7 }
+            return acc + n
+        }
+    }
+
+    /// Keeps the newest scrollback lines within `maxLines` and `maxBytes`, stripping leading blank rows
+    /// while preserving trailing blank rows adjacent to the viewport. Returns `nil` when empty.
+    public static func boundedScrollback(
+        _ lines: [[TermRun]],
+        maxLines: Int = 300,
+        maxBytes: Int = 48_000
+    ) -> [[TermRun]]? {
+        guard !lines.isEmpty, maxLines > 0, maxBytes > 0 else { return nil }
+        var keptReversed: [[TermRun]] = []
+        var bytes = 0
+        for line in lines.reversed() {
+            if keptReversed.count >= maxLines { break }
+            let cost = estimatedJSONBytes(of: line)
+            if !keptReversed.isEmpty && bytes + cost > maxBytes { break }
+            keptReversed.append(line)
+            bytes += cost
+        }
+        var chronological = Array(keptReversed.reversed())
+        while let first = chronological.first,
+              first.allSatisfy({ $0.t.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            chronological.removeFirst()
+        }
+        return chronological.isEmpty ? nil : chronological
+    }
 
     public func encoded() -> Data { (try? JSONEncoder().encode(self)) ?? Data() }
 

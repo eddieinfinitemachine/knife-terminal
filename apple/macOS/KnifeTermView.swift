@@ -478,46 +478,81 @@ final class KnifeTermView: LocalProcessTerminalView {
         return out.joined(separator: "\n")
     }
 
-    func styledScreen(lastActivity: Date? = nil, dormant: Bool? = nil) -> Data {
+    private static let maxMirrorScrollbackLines = 300
+    private static let maxMirrorScrollbackBytes = 48_000
+
+    private static func styledRuns(for line: BufferLine, in t: Terminal) -> [TermRun] {
+        var runs: [TermRun] = []
+        var text = ""
+        var key: (f: Int?, g: Int?, s: Int?) = (nil, nil, nil)
+        func flush() {
+            if !text.isEmpty { runs.append(TermRun(t: text, f: key.f, g: key.g, s: key.s)); text = "" }
+        }
+        let limit = min(t.cols, line.count)
+        for col in 0..<limit {
+            let cd = line[col]
+            if cd.width == 0 { continue } // second cell of a wide character
+            let a = cd.attribute
+            var s = 0
+            if a.style.contains(.bold) { s |= StyledScreen.styleBold }
+            if a.style.contains(.dim) { s |= StyledScreen.styleDim }
+            if a.style.contains(.italic) { s |= StyledScreen.styleItalic }
+            if a.style.contains(.underline) { s |= StyledScreen.styleUnderline }
+            if a.style.contains(.inverse) { s |= StyledScreen.styleInverse }
+            let k = (Self.colorCode(a.fg), Self.colorCode(a.bg), s == 0 ? nil : s)
+            if k != key { flush(); key = k }
+            let ch = t.getCharacter(for: cd)
+            text.append(ch == "\u{0}" ? " " : ch)
+        }
+        flush()
+        // trim unstyled trailing blanks so lines don't carry cols of padding
+        while let last = runs.last, last.g == nil,
+              last.t.trimmingCharacters(in: .whitespaces).isEmpty { runs.removeLast() }
+        if var last = runs.popLast() {
+            if last.g == nil { while last.t.hasSuffix(" ") { last.t.removeLast() } }
+            runs.append(last)
+        }
+        return runs
+    }
+
+    func styledScreen(lastActivity: Date? = nil, dormant: Bool? = nil, includeScrollback: Bool = true) -> Data {
         let t = getTerminal()
         var lines: [[TermRun]] = []
         for row in 0..<t.rows {
             guard let line = t.getLine(row: row) else { lines.append([]); continue }
-            var runs: [TermRun] = []
-            var text = ""
-            var key: (f: Int?, g: Int?, s: Int?) = (nil, nil, nil)
-            func flush() {
-                if !text.isEmpty { runs.append(TermRun(t: text, f: key.f, g: key.g, s: key.s)); text = "" }
-            }
-            for col in 0..<t.cols {
-                let cd = line[col]
-                if cd.width == 0 { continue } // second cell of a wide character
-                let a = cd.attribute
-                var s = 0
-                if a.style.contains(.bold) { s |= StyledScreen.styleBold }
-                if a.style.contains(.dim) { s |= StyledScreen.styleDim }
-                if a.style.contains(.italic) { s |= StyledScreen.styleItalic }
-                if a.style.contains(.underline) { s |= StyledScreen.styleUnderline }
-                if a.style.contains(.inverse) { s |= StyledScreen.styleInverse }
-                let k = (Self.colorCode(a.fg), Self.colorCode(a.bg), s == 0 ? nil : s)
-                if k != key { flush(); key = k }
-                let ch = t.getCharacter(for: cd)
-                text.append(ch == "\u{0}" ? " " : ch)
-            }
-            flush()
-            // trim unstyled trailing blanks so lines don't carry cols of padding
-            while let last = runs.last, last.g == nil,
-                  last.t.trimmingCharacters(in: .whitespaces).isEmpty { runs.removeLast() }
-            if var last = runs.popLast() {
-                if last.g == nil { while last.t.hasSuffix(" ") { last.t.removeLast() } }
-                runs.append(last)
-            }
-            lines.append(runs)
+            lines.append(Self.styledRuns(for: line, in: t))
         }
         while let l = lines.last, l.isEmpty { lines.removeLast() }
+
+        let isAlt = t.isCurrentBufferAlternate
+        var scrollback: [[TermRun]]? = nil
+        if includeScrollback && !isAlt {
+            let yDisp = t.getTopVisibleRow()
+            if yDisp > 0 {
+                let linesTop = t.buffer.totalLinesTrimmed
+                let startIdx = max(0, yDisp - Self.maxMirrorScrollbackLines)
+                var reversed: [[TermRun]] = []
+                var bytes = 0
+                for idx in stride(from: yDisp - 1, through: startIdx, by: -1) {
+                    guard let line = t.getScrollInvariantLine(row: linesTop + idx) else { break }
+                    let runs = Self.styledRuns(for: line, in: t)
+                    let cost = StyledScreen.estimatedJSONBytes(of: runs)
+                    if !reversed.isEmpty && bytes + cost > Self.maxMirrorScrollbackBytes { break }
+                    reversed.append(runs)
+                    bytes += cost
+                }
+                scrollback = StyledScreen.boundedScrollback(
+                    Array(reversed.reversed()),
+                    maxLines: Self.maxMirrorScrollbackLines,
+                    maxBytes: Self.maxMirrorScrollbackBytes
+                )
+            }
+        }
+
         let at = t.getCursorLocation() // counted on the live screen, so it means nothing while scrolled back
         return StyledScreen(lines: lines, cursor: cursorShown && !scrolledBack ? [at.x, at.y] : nil,
-                            lastActivity: lastActivity, dormant: dormant).encoded()
+                            lastActivity: lastActivity, dormant: dormant,
+                            scrollback: scrollback, altScreen: isAlt ? true : nil).encoded()
     }
 
     // SwiftTerm keeps this to itself.

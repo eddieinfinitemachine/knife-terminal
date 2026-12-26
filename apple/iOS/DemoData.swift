@@ -14,6 +14,7 @@ enum DemoData {
         return -1
     }
     static var showTerminal: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoTerminal") }
+    static var altScreen: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoAltScreen") }
     static var showUsage: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoUsage") }
     static var showNewRequest: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoNewRequest") }
     static var showSettings: Bool { ProcessInfo.processInfo.arguments.contains("-knifeDemoSettings") }
@@ -304,7 +305,26 @@ enum DemoData {
             TermRun(t: "wk ", s: dim), TermRun(t: "█████████░ 88% "), TermRun(t: "(3d) ", s: dim),
             TermRun(t: "Fable ", s: dim), TermRun(t: "██████░░░░ 61% "), TermRun(t: "(4d16h)", s: dim),
         ])
-        return StyledScreen(lines: lines)
+        var scrollback: [[TermRun]] = []
+        if !altScreen {
+            scrollback.append([TermRun(t: "eddie@EC-MBP earth-clock % git status -sb", s: dim)])
+            scrollback.append([TermRun(t: "## main...origin/main")])
+            scrollback.append([TermRun(t: " M Sources/EarthView.swift")])
+            scrollback.append([TermRun(t: " M Shaders/Terminator.metal")])
+            scrollback.append([])
+            for i in 1...24 {
+                scrollback.append([
+                    TermRun(t: "  [\(String(format: "%02d", i))] ", s: dim),
+                    TermRun(t: "Compiled shader pass \(i) — 0 warnings, 0.84 ms GPU"),
+                ])
+            }
+            scrollback.append([])
+        }
+        return StyledScreen(
+            lines: lines,
+            scrollback: scrollback.isEmpty ? nil : scrollback,
+            altScreen: altScreen ? true : nil
+        )
     }
 
     static var permissionTerminalScreen: StyledScreen {

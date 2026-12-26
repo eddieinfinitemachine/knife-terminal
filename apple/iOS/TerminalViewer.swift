@@ -40,7 +40,7 @@ enum TerminalScreenFormatter {
 
     /// Plain text extraction for Copy Screen and search.
     static func plainText(_ screen: StyledScreen) -> String {
-        var lines = screen.lines.map { line in
+        var lines = screen.allLines.map { line in
             let s = line.map(\.t).joined()
             return String(s.reversed().drop(while: { $0 == " " }).reversed())
         }
@@ -49,12 +49,13 @@ enum TerminalScreenFormatter {
     }
 
     /// Transforms a Mac terminal screen into clean, legible mobile lines:
-    /// - trims trailing blanks and collapses 3+ blank lines to 1
+    /// - trims leading & trailing blanks and collapses 3+ blank lines to 1
     /// - clamps full-width horizontal rules to `cols` so they never wrap raggedly
     /// - strips trailing right borders on overflowing box rows so text word-wraps cleanly
     /// - joins hard-wrapped Mac prose paragraphs so sentences flow naturally on phone screens
     static func formatReadable(_ rawLines: [[TermRun]], cols: Int, macCols: Int) -> [[TermRun]] {
         var trimmed = rawLines.map(trimTrailingSpaces)
+        while let first = trimmed.first, isBlank(first) { trimmed.removeFirst() }
         while let last = trimmed.last, isBlank(last) { trimmed.removeLast() }
 
         // Collapse excessive consecutive blank lines (3+ -> 1)
@@ -306,6 +307,16 @@ private func termUIColor(_ c: TermTheme.RGB, alpha: CGFloat = 1) -> UIColor {
     UIColor(red: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: alpha)
 }
 
+enum RemotePageDirection: Equatable {
+    case up
+    case down
+}
+
+enum RemotePullHint: Equatable {
+    case up(ready: Bool)
+    case down(ready: Bool)
+}
+
 struct MirrorTextView: UIViewRepresentable {
     let styled: Data
     let macCols: Int
@@ -315,9 +326,12 @@ struct MirrorTextView: UIViewRepresentable {
     let searchQuery: String
     let activeHitIndex: Int
     let scrollToBottomToken: Int
+    var pendingPageDirection: RemotePageDirection? = nil
     @Binding var lineRatio: Double
     @Binding var isNearBottom: Bool
     @Binding var matchCount: Int
+    var onRemotePage: ((RemotePageDirection) -> Void)? = nil
+    var onPullHint: ((RemotePullHint?) -> Void)? = nil
     var onPinchSize: ((CGFloat) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -343,6 +357,11 @@ struct MirrorTextView: UIViewRepresentable {
                 DispatchQueue.main.async { matchCount = count }
             }
         }
+        tv.onNearBottomChanged = { near in
+            if isNearBottom != near {
+                DispatchQueue.main.async { isNearBottom = near }
+            }
+        }
         tv.linkTextAttributes = [
             .foregroundColor: (dark ? TermTheme.dark : TermTheme.light).accent.uiColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -356,27 +375,92 @@ struct MirrorTextView: UIViewRepresentable {
             searchQuery: searchQuery,
             activeHitIndex: activeHitIndex,
             scrollToBottomToken: scrollToBottomToken,
+            pendingPageDirection: pendingPageDirection,
             savedRatio: lineRatio
         )
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MirrorTextView
+        private var armedPull: RemotePageDirection?
+        private var lastReportedHint: RemotePullHint?
         init(_ parent: MirrorTextView) { self.parent = parent }
 
+        private func reportHint(_ hint: RemotePullHint?) {
+            guard hint != lastReportedHint else { return }
+            lastReportedHint = hint
+            DispatchQueue.main.async { self.parent.onPullHint?(hint) }
+        }
+
         func scrollViewDidScroll(_ sv: UIScrollView) {
-            let contentH = sv.contentSize.height
-            let visibleH = sv.bounds.height - sv.adjustedContentInset.top - sv.adjustedContentInset.bottom
-            let maxY = max(0, contentH - sv.bounds.height + sv.adjustedContentInset.bottom)
-            let near = contentH <= visibleH + 24 || sv.contentOffset.y >= maxY - 72
+            guard let tv = sv as? MirrorTextUIView, !tv.isApplyingRender else { return }
+            let minY = -sv.adjustedContentInset.top
+            let visibleH = max(1, sv.bounds.height - sv.adjustedContentInset.top - sv.adjustedContentInset.bottom)
+            let scrollable = max(0, sv.contentSize.height - visibleH)
+            let maxY = minY + scrollable
+            let near = scrollable <= 24 || sv.contentOffset.y >= maxY - 72
             if parent.isNearBottom != near {
                 DispatchQueue.main.async { self.parent.isNearBottom = near }
             }
-            guard maxY > 1 else { return }
-            let ratio = min(1, max(0, Double((sv.contentOffset.y + sv.adjustedContentInset.top) / max(1, contentH - visibleH))))
-            if abs(parent.lineRatio - ratio) > 0.02 {
-                DispatchQueue.main.async { self.parent.lineRatio = ratio }
+            if scrollable > 1 {
+                let ratio = min(1, max(0, Double((sv.contentOffset.y - minY) / scrollable)))
+                if abs(parent.lineRatio - ratio) > 0.02 {
+                    DispatchQueue.main.async { self.parent.lineRatio = ratio }
+                }
             }
+
+            // Fullscreen / alternate-screen TUIs (e.g. Claude Code fullscreen, vim, less) keep scrollback
+            // inside the Mac program: pulling past the top/bottom edge sends Page Up / Page Down.
+            if tv.isAltScreen && sv.isDragging {
+                let threshold: CGFloat = 56
+                let topPull = minY - sv.contentOffset.y
+                let bottomPull = sv.contentOffset.y - maxY
+                if topPull >= threshold {
+                    if armedPull != .up {
+                        armedPull = .up
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                    reportHint(.up(ready: true))
+                } else if topPull > 16 {
+                    armedPull = nil
+                    reportHint(.up(ready: false))
+                } else if bottomPull >= threshold {
+                    if armedPull != .down {
+                        armedPull = .down
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                    reportHint(.down(ready: true))
+                } else if bottomPull > 16 {
+                    armedPull = nil
+                    reportHint(.down(ready: false))
+                } else {
+                    armedPull = nil
+                    reportHint(nil)
+                }
+            }
+        }
+
+        func scrollViewDidEndDragging(_ sv: UIScrollView, willDecelerate decelerate: Bool) {
+            if let dir = armedPull {
+                armedPull = nil
+                reportHint(nil)
+                (sv as? MirrorTextUIView)?.notePendingRemotePage(dir)
+                DispatchQueue.main.async { self.parent.onRemotePage?(dir) }
+            } else {
+                reportHint(nil)
+            }
+            if !decelerate {
+                (sv as? MirrorTextUIView)?.flushPendingRenderIfNeeded()
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ sv: UIScrollView) {
+            reportHint(nil)
+            (sv as? MirrorTextUIView)?.flushPendingRenderIfNeeded()
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ sv: UIScrollView) {
+            (sv as? MirrorTextUIView)?.flushPendingRenderIfNeeded()
         }
     }
 }
@@ -393,11 +477,29 @@ final class MirrorTextUIView: UITextView {
     private var lastScrollToken = 0
     private var pinchBase: CGFloat = 13
     private var pendingRatio: Double = 1.0
+    private var hasPendingRender = false
+    private var pendingLayoutChange = false
+    private var pendingRemotePageAnchor: RemotePageDirection?
+    private(set) var isApplyingRender = false
+    private(set) var isAltScreen = false
     var onPinchSize: ((CGFloat) -> Void)?
     var onMatchCount: ((Int) -> Void)?
+    var onNearBottomChanged: ((Bool) -> Void)?
 
     func startPinchToZoom() {
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
+    }
+
+    func notePendingRemotePage(_ dir: RemotePageDirection) {
+        pendingRemotePageAnchor = dir
+    }
+
+    func flushPendingRenderIfNeeded() {
+        guard hasPendingRender, !isTracking, !isDragging, !isDecelerating else { return }
+        hasPendingRender = false
+        let layoutChanged = pendingLayoutChange
+        pendingLayoutChange = false
+        rerender(layoutChanged: layoutChanged)
     }
 
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
@@ -407,14 +509,14 @@ final class MirrorTextUIView: UITextView {
         lastSize = next
         UserDefaults.standard.set(Double(next), forKey: "knife.mirrorSize")
         onPinchSize?(next)
-        rerender()
+        rerender(layoutChanged: true)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         if abs(bounds.width - lastWidth) > 0.5 {
             lastWidth = bounds.width
-            rerender()
+            rerender(layoutChanged: true)
         }
     }
 
@@ -427,17 +529,21 @@ final class MirrorTextUIView: UITextView {
         searchQuery: String,
         activeHitIndex: Int,
         scrollToBottomToken: Int,
+        pendingPageDirection: RemotePageDirection?,
         savedRatio: Double
     ) {
         pendingRatio = savedRatio
+        pendingRemotePageAnchor = pendingPageDirection
         let jumpedToBottom = scrollToBottomToken != lastScrollToken
         lastScrollToken = scrollToBottomToken
 
-        let needsRedraw = styled != lastStyled
-            || macCols != lastMacCols
-            || dark != lastDark
+        let layoutChanged = macCols != lastMacCols
             || abs(size - lastSize) > 0.05
             || mode != lastMode
+
+        let needsRedraw = styled != lastStyled
+            || dark != lastDark
+            || layoutChanged
             || searchQuery != lastSearchQuery
             || activeHitIndex != lastActiveHit
 
@@ -449,21 +555,35 @@ final class MirrorTextUIView: UITextView {
             lastMode = mode
             lastSearchQuery = searchQuery
             lastActiveHit = activeHitIndex
-            rerender()
+            // Never swap attributedText mid-scroll: doing so kills scroll momentum and snaps the viewport.
+            if (isTracking || isDragging || isDecelerating) && !jumpedToBottom {
+                hasPendingRender = true
+                pendingLayoutChange = pendingLayoutChange || layoutChanged
+            } else {
+                hasPendingRender = false
+                pendingLayoutChange = false
+                rerender(layoutChanged: layoutChanged)
+            }
         }
 
         if jumpedToBottom {
+            pendingRemotePageAnchor = nil
             scrollToBottom(animated: true)
         }
     }
 
     func scrollToBottom(animated: Bool) {
+        if let tlm = textLayoutManager {
+            tlm.ensureLayout(for: tlm.documentRange)
+        }
         layoutIfNeeded()
-        let maxY = max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom)
+        let minY = -adjustedContentInset.top
+        let visibleH = max(1, bounds.height - adjustedContentInset.top - adjustedContentInset.bottom)
+        let maxY = minY + max(0, contentSize.height - visibleH)
         setContentOffset(CGPoint(x: contentOffset.x, y: maxY), animated: animated)
     }
 
-    private func rerender() {
+    private func rerender(layoutChanged: Bool = false) {
         let isDark = lastDark ?? false
         let theme: TermTheme = isDark ? .dark : .light
         backgroundColor = termUIColor(theme.background)
@@ -471,6 +591,8 @@ final class MirrorTextUIView: UITextView {
             onMatchCount?(0)
             return
         }
+        isAltScreen = screen.altScreen == true
+        let sourceLines = screen.allLines
 
         let horizPad: CGFloat = lastMode == .fitWidth ? 8 : 14
         textContainerInset = UIEdgeInsets(top: 14, left: horizPad, bottom: 14, right: horizPad)
@@ -479,7 +601,7 @@ final class MirrorTextUIView: UITextView {
         // Solve font size: in Fit Mac Width, pick the largest size where `macCols` fits unwrapped.
         let effectiveSize: CGFloat
         if lastMode == .fitWidth {
-            let targetCols = max(40, lastMacCols > 0 ? lastMacCols : maxLineWidth(screen.lines))
+            let targetCols = max(40, lastMacCols > 0 ? lastMacCols : maxLineWidth(sourceLines))
             let sampleW = ("W" as NSString).size(withAttributes: [.font: Self.font(size: 10, bold: false)]).width
             let solved = (usable / (CGFloat(targetCols) * max(1, sampleW))) * 10
             effectiveSize = max(6.5, min(18, floor(solved * 2) / 2))
@@ -498,9 +620,9 @@ final class MirrorTextUIView: UITextView {
 
         let linesToDraw: [[TermRun]] = switch lastMode {
         case .readable:
-            TerminalScreenFormatter.formatReadable(screen.lines, cols: cols, macCols: lastMacCols)
+            TerminalScreenFormatter.formatReadable(sourceLines, cols: cols, macCols: lastMacCols)
         case .fitWidth, .actual:
-            trimTrailingBlankLines(screen.lines)
+            trimTrailingBlankLines(sourceLines)
         }
 
         let lineSpace: CGFloat = lastMode == .readable ? 3.5 : 1.5
@@ -571,25 +693,50 @@ final class MirrorTextUIView: UITextView {
         }
 
         let firstLoad = attributedText.length == 0
-        let visibleH = max(1, bounds.height - adjustedContentInset.top - adjustedContentInset.bottom)
-        let oldScrollable = max(1, contentSize.height - visibleH)
-        let oldMaxY = max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom)
-        let currentRatio = firstLoad ? pendingRatio : min(1, max(0, Double((contentOffset.y + adjustedContentInset.top) / oldScrollable)))
-        let nearBottom = firstLoad ? (pendingRatio >= 0.95) : (contentOffset.y >= oldMaxY - 64)
+        let oldMinY = -adjustedContentInset.top
+        let oldVisibleH = max(1, bounds.height - adjustedContentInset.top - adjustedContentInset.bottom)
+        let oldScrollable = max(0, contentSize.height - oldVisibleH)
+        let oldMaxY = oldMinY + oldScrollable
+        let oldOffsetY = contentOffset.y
+        let currentRatio = firstLoad
+            ? pendingRatio
+            : (oldScrollable > 1 ? min(1, max(0, Double((oldOffsetY - oldMinY) / oldScrollable))) : 1.0)
+        let nearBottom = firstLoad ? (pendingRatio >= 0.95) : (oldScrollable <= 24 || oldOffsetY >= oldMaxY - 64)
+
+        isApplyingRender = true
+        defer { isApplyingRender = false }
 
         attributedText = out
+        if let tlm = textLayoutManager {
+            tlm.ensureLayout(for: tlm.documentRange)
+        }
         layoutIfNeeded()
+
+        let newMinY = -adjustedContentInset.top
+        let newVisibleH = max(1, bounds.height - adjustedContentInset.top - adjustedContentInset.bottom)
+        let newScrollable = max(0, contentSize.height - newVisibleH)
+        let newMaxY = newMinY + newScrollable
 
         if let activeRange {
             scrollRangeToVisible(activeRange)
+        } else if let dir = pendingRemotePageAnchor, !firstLoad {
+            pendingRemotePageAnchor = nil
+            let targetY = dir == .up ? newMinY : newMaxY
+            setContentOffset(CGPoint(x: contentOffset.x, y: targetY), animated: false)
         } else if nearBottom {
-            let newMaxY = max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom)
             setContentOffset(CGPoint(x: 0, y: newMaxY), animated: false)
+        } else if firstLoad || layoutChanged {
+            let targetY = newMinY + CGFloat(currentRatio) * newScrollable
+            setContentOffset(CGPoint(x: contentOffset.x, y: min(newMaxY, max(newMinY, targetY))), animated: false)
         } else {
-            let newScrollable = max(0, contentSize.height - visibleH)
-            let targetY = -adjustedContentInset.top + CGFloat(currentRatio) * newScrollable
-            setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+            // Content-only update while scrolled up: preserve exact Y offset so reading doesn't drift
+            // downward whenever new output appends below.
+            let clampedY = min(newMaxY, max(newMinY, oldOffsetY))
+            setContentOffset(CGPoint(x: contentOffset.x, y: clampedY), animated: false)
         }
+
+        let nowNear = newScrollable <= 24 || contentOffset.y >= newMaxY - 72
+        onNearBottomChanged?(nowNear)
     }
 
     private func trimTrailingBlankLines(_ lines: [[TermRun]]) -> [[TermRun]] {
@@ -641,6 +788,8 @@ struct TerminalKeyStrip: View {
     let tab: MirroredTab
     let showJobPicks: Bool
     let multiSelect: Bool
+    var altScreen: Bool = false
+    var remotePagedUp: Bool = false
     let palette: KnifePalette
     let onSend: (String) -> Void
 
@@ -662,6 +811,16 @@ struct TerminalKeyStrip: View {
         if multiSelect {
             list.append(KeyDef(id: "submit", label: "Submit", a11y: "Submit selections", seq: ScreenPrompt.multiSelectSubmit, accent: true))
         }
+        let pageKeys = [
+            KeyDef(id: "pgup", label: "PgUp", a11y: "Scroll terminal up one page", seq: "\u{1b}[5~", accent: altScreen),
+            KeyDef(id: "pgdn", label: "PgDn", a11y: "Scroll terminal down one page", seq: "\u{1b}[6~", accent: altScreen),
+        ]
+        if altScreen {
+            list += pageKeys
+            if remotePagedUp {
+                list.append(KeyDef(id: "end", label: "Bottom", a11y: "Jump terminal to bottom", seq: "\u{1b}[1;5F", accent: true))
+            }
+        }
         list += [
             KeyDef(id: "esc", label: "Esc", a11y: "Escape", seq: "\u{1b}", accent: false),
             KeyDef(id: "tab", label: "Tab", a11y: "Tab", seq: "\t", accent: false),
@@ -672,6 +831,9 @@ struct TerminalKeyStrip: View {
             KeyDef(id: "right", label: "→", a11y: "Right arrow", seq: "\u{1b}[C", accent: false),
             KeyDef(id: "ret", label: "⏎", a11y: "Return", seq: "\r", accent: false),
         ]
+        if !altScreen {
+            list += pageKeys
+        }
         return list
     }
 
