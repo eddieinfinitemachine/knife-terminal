@@ -22,6 +22,7 @@ final class Typography: ObservableObject {
         var sidebarLabels: Double?, sidebarDetails: Double?, sidebarLines: Double?, sidebarSelection: Double?
         var iconTint: String?         // icons without a color of their own; a Tint name or "#RRGGBB"
         var iconTints: [String: String]?   // TabGroupID key (a repo's clones share one) → tint
+        var projectTints: [String: String]?   // the same keys → the color behind the whole project in the sidebar
     }
 
     static let system = ".system"     // San Francisco; SF Mono on the command line
@@ -141,14 +142,24 @@ final class Typography: ObservableObject {
         return key
     }
 
-    func setTint(_ tint: String?, for key: String) {
-        var all = prefs.iconTints ?? [:]
+    typealias Tints = WritableKeyPath<Prefs, [String: String]?>
+
+    func setTint(_ tint: String?, for key: String, in tints: Tints) {
+        var all = prefs[keyPath: tints] ?? [:]
         all[key] = tint
-        prefs.iconTints = all.isEmpty ? nil : all
+        prefs[keyPath: tints] = all.isEmpty ? nil : all
     }
 
+    /// An icon's color: its own, else its project's, else the one for all icons.
     func tint(_ key: String) -> Color? {
-        (prefs.iconTints?[key] ?? prefs.iconTint).flatMap(Tint.color).map { Color(nsColor: $0) }
+        (prefs.iconTints?[key] ?? prefs.projectTints?[key] ?? prefs.iconTint).flatMap(Tint.color).map { Color(nsColor: $0) }
+    }
+
+    /// What's drawn behind a project's header, tabs and row; clear until it's given a color. Faint, so the
+    /// text, the status dots and the selected row still read on it.
+    func projectWash(_ key: String) -> Color {
+        guard let c = prefs.projectTints?[key].flatMap(Tint.color) else { return .clear }
+        return Color(nsColor: c).opacity(0.18)
     }
 
     // ─── Fonts to choose from ───
@@ -160,7 +171,7 @@ final class Typography: ObservableObject {
     }()
 }
 
-/// The icon colors on offer. System colors, so each shifts with light and dark.
+/// The icon and project colors on offer. System colors, so each shifts with light and dark.
 enum Tint {
     static let named: [(name: String, color: NSColor)] = [
         ("Red", .systemRed), ("Orange", .systemOrange), ("Yellow", .systemYellow), ("Green", .systemGreen), ("Mint", .systemMint),
@@ -287,20 +298,22 @@ struct FolderSymbol: View {
             .foregroundStyle(type.tint(key).map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary))
             .frame(width: size * 1.5) // one width for every symbol, so names line up
             .contentShape(Rectangle())
-            .contextMenu { IconColorItems(key: key, name: name) }
+            .contextMenu { TintItems(title: "Icon Color", tints: \.iconTints, key: key, name: name) }
             .accessibilityHidden(true)
     }
 }
 
 /// The colors, the one in use ticked. Its own view: the body runs when the menu opens, not on every row render.
-struct IconColorItems: View {
+struct TintItems: View {
+    let title: String
+    let tints: Typography.Tints
     let key: String
     var name: String? = nil
     @ObservedObject private var type = Typography.shared
 
     var body: some View {
-        let own = type.prefs.iconTints?[key]
-        Picker("Icon Color", selection: Binding(get: { own ?? "" }, set: { type.setTint($0.isEmpty ? nil : $0, for: key) })) {
+        let own = type.prefs[keyPath: tints]?[key]
+        Picker(title, selection: Binding(get: { own ?? "" }, set: { type.setTint($0.isEmpty ? nil : $0, for: key, in: tints) })) {
             Text("Default").tag("")
             ForEach(Tint.named, id: \.name) { t in
                 Label { Text(t.name) } icon: { Image(nsImage: Tint.dot(t.color)) }.tag(t.name)
@@ -313,8 +326,8 @@ struct IconColorItems: View {
         .labelStyle(.titleAndIcon)
         Divider()
         Button("Custom Color…") {
-            ColorPick.shared.start(from: own.flatMap(Tint.color), title: "Icon Color" + (name.map { ": " + $0 } ?? "")) {
-                Typography.shared.setTint($0, for: key)
+            ColorPick.shared.start(from: own.flatMap(Tint.color), title: title + (name.map { ": " + $0 } ?? "")) {
+                Typography.shared.setTint($0, for: key, in: tints)
             }
         }
     }
@@ -327,6 +340,18 @@ struct IconColorMenu: View {
     @AppStorage(FolderIcons.key) private var icons = FolderIcons.emoji
 
     var body: some View {
-        if icons == .symbols { Menu("Icon Color") { IconColorItems(key: Typography.iconKey(path), name: name) } } // an emoji has its own
+        if icons == .symbols { // an emoji has its own
+            Menu("Icon Color") { TintItems(title: "Icon Color", tints: \.iconTints, key: Typography.iconKey(path), name: name) }
+        }
+    }
+}
+
+/// The color behind a whole project, as a submenu of its header's, its tabs' and its row's right-click.
+struct ProjectColorMenu: View {
+    let key: String             // TabGroupID.key
+    var name: String? = nil
+
+    var body: some View {
+        Menu("Project Color") { TintItems(title: "Project Color", tints: \.projectTints, key: key, name: name) }
     }
 }
