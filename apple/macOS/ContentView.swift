@@ -124,6 +124,10 @@ struct ContentView: View {
         }
         .background(bg)
         .ignoresSafeArea()
+        // here, not in the sidebar: the menu's shortcuts work with the sidebar hidden
+        .sheet(item: $controller.projectSheet) { sheet in
+            ProjectSheetView(sheet: sheet, close: { controller.projectSheet = nil })
+        }
     }
 
     private var bg: Color { Color(nsColor: theme.nsColor(theme.current.background)) }
@@ -390,6 +394,8 @@ struct SidebarView: View {
                         ZachLabel(number: projectsNumber > 0 ? projectsNumber : first + 1 + (activeRepo != nil ? 1 : 0),
                                   title: "projects", top: 12)
                     }
+
+                    NewProjectButton()
 
                     TextField("⌘K search sessions, projects", text: $query)
                         .textFieldStyle(.plain)

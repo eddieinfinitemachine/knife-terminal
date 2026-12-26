@@ -13,6 +13,7 @@ import KnifeKit
 //   Knife Terminal --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach
 //   Knife Terminal --qa usage <out.png> [--live] [--width N] [--dark|--light] [--scale S]
 //   Knife Terminal --qa recap <transcript.jsonl>
+//   Knife Terminal --qa new-project <out.png> [--live] [--query Q] [--dark|--light]   (the sidebar button and both sheets)
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
 
 @MainActor
@@ -29,8 +30,9 @@ enum QAModes {
         case "usage"?: exit(usage(Array(rest.dropFirst())))
         case "recap"?: exit(recap(Array(rest.dropFirst())))
         case "agy-titles"?: exit(AgyTitles.qa())
+        case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa agy-titles")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa agy-titles")
             exit(2)
         }
     }
@@ -144,6 +146,47 @@ enum QAModes {
         let code = snapshot(host, size: size, to: out, label: "qa rows")
         for (t, _, _) in rows { t.terminate() }
         return code
+    }
+
+    // ─── new project ───
+
+    /// The sidebar's button and both sheets. `--live` reads the team's repos with the real `gh` call
+    /// (run it under a Finder app's environment) and prints what a click on the first would type; nothing is cloned.
+    private static func newProject(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa new-project: give an output .png path"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let query = value("--query", in: args) ?? ""
+        var repos = [TeamRepo(fullName: "acme/crm", description: "Customers, orders and test rides"),
+                     TeamRepo(fullName: "acme/web", description: "The public site, with a description long enough that it has to be cut off at the end of the row"),
+                     TeamRepo(fullName: "sam/notes")]
+        var here: Set<String> = ["acme/web"], problem: String? = args.contains("--problem") ? "couldn’t read acme" : nil
+        if args.contains("--live") {
+            final class Box: @unchecked Sendable { var got: TeamRepoStore.Loaded? }
+            let box = Box(), start = Date()
+            Task.detached { let got = await TeamRepoStore.load(); await MainActor.run { box.got = got } }
+            while box.got == nil, Date().timeIntervalSince(start) < 60 { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+            guard let got = box.got else { print("qa new-project: no answer in 60 s"); return 1 }
+            let took = Date().timeIntervalSince(start), checkouts = NewProject.checkouts()
+            repos = got.repos; problem = got.problem; here = Set(checkouts.keys)
+            print(String(format: "qa new-project: %d repos in %.1f s, problem: %@", repos.count, took, problem ?? "none"))
+            print("qa new-project: owners \(Set(repos.map(\.owner)).sorted())")
+            for r in repos where here.contains(r.id) { print("qa new-project: here \(r.fullName) → \(checkouts[r.id] ?? "")") }
+            if let r = TeamRepo.matching(query, in: repos).first {
+                print("qa new-project: first \(r.fullName): " + (checkouts[r.id].map { "opens \($0)" }
+                    ?? NewProject.destination(for: r, in: NewProject.root).map { NewProject.cloneCommand(r, to: $0, then: ClaudeAccounts.shared.launchCommand()) } ?? "no free folder"))
+            }
+        }
+        let content = VStack(alignment: .leading, spacing: 16) {
+            NewProjectButton()
+            CreateProjectView(create: { _ in nil }, close: {}, typed: "My new thing").border(Color.primary.opacity(0.2))
+            PullProjectView(repos: repos, loading: false, problem: problem, here: here, retry: {}, pull: { _ in nil }, close: {}, query: query)
+                .border(Color.primary.opacity(0.2))
+        }
+        .padding(16)
+        .background(Color(nsColor: .windowBackgroundColor))
+        let host = NSHostingView(rootView: content)
+        return snapshot(host, size: host.fittingSize, to: out, label: "qa new-project")
     }
 
     // ─── usage ───

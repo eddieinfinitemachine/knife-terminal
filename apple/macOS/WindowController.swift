@@ -10,6 +10,8 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     @Published var showChief = false
     /// When non-nil, `ChiefView` opens scoped strictly to this repo's `TabGroupID.key` (Per-Project Chief).
     @Published var chiefProjectKey: String? = nil
+    /// The new-project sheet that's up, if one is (NewProject.swift).
+    @Published var projectSheet: ProjectSheet?
 
     func openChief(projectKey: String? = nil) {
         UserDefaults.standard.set(false, forKey: "tasksView")
