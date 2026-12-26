@@ -301,14 +301,17 @@ struct SidebarView: View, SidebarType {
                             if !tierShut {
                                 ForEach(tier.repos, id: \.id) { section in
                                     let shut = folded.contains(section.id)
-                                    groupHeader(section, folded: shut, indent: indent,
-                                                underTier: tierHeaders && section.id == tier.repos.first?.id,
-                                                tabs: section.ids.compactMap { byId[$0] })
-                                    if !shut {
-                                        ForEach(section.ids.compactMap { byId[$0] }) { tab in
-                                            tabRow(tab, groupName: section.group.name, indent: indent, dormant: tier.tier == .dormant)
+                                    VStack(alignment: .leading, spacing: 1) { // one block, so the project's color has no gaps
+                                        groupHeader(section, folded: shut, indent: indent,
+                                                    underTier: tierHeaders && section.id == tier.repos.first?.id,
+                                                    tabs: section.ids.compactMap { byId[$0] })
+                                        if !shut {
+                                            ForEach(section.ids.compactMap { byId[$0] }) { tab in
+                                                tabRow(tab, groupName: section.group.name, indent: indent, dormant: tier.tier == .dormant)
+                                            }
                                         }
                                     }
+                                    .background(Typography.shared.projectWash(section.group.key))
                                 }
                             }
                         }
@@ -362,7 +365,7 @@ struct SidebarView: View, SidebarType {
                         .foregroundStyle(labelInk(theme.muted))
                         .padding(.horizontal, 10).padding(.vertical, 4)
                     }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize() // .borderlessButton draws only the "+"
 
                     PromptSections(controller: controller, repo: activeRepo, firstNumber: theme.user.numberedLabels
                                    ? (TabGroups.showsTierHeaders(controller.tabTiers) ? controller.tabTiers.count : 0) + 1 : nil)
@@ -433,9 +436,10 @@ struct SidebarView: View, SidebarType {
                                 .padding(.horizontal, 10).padding(.top, 4)
                             ForEach(matchedTabs) { tab in
                                 tabRow(tab, groupName: "", indent: 0, dormant: false)
+                                    .background(Typography.shared.projectWash(tab.repoGroup.key))
                             }
                         }
-                        ForEach(filtered) { p in projectRow(p) }
+                        ForEach(filtered) { p in projectRow(p).background(Typography.shared.projectWash(Typography.iconKey(p.path))) }
                     }
                     // manifest projects that only exist on another Mac — open = clone here
                     ForEach(filteredElsewhere) { p in
@@ -584,6 +588,7 @@ struct SidebarView: View, SidebarType {
                 sameGroup: sameShownGroup, end: endDrag))
             .contextMenu {
                 Button("Rename…") { startTabRename(tab) } // this row's tab, as a double-click does
+                ProjectColorMenu(key: tab.repoGroup.key, name: tab.repoGroup.name)
                 if theme.user.emoticons { IconColorMenu(path: tab.opts.cwd, name: tab.title) }
                 if theme.user.rightTitles { WorkStatusMenu(tab: tab) } // the style that shows the word
                 if tab.opts.guest == nil {
@@ -684,6 +689,7 @@ struct SidebarView: View, SidebarType {
         .contextMenu {
             Button(folded ? "Unfold" : "Fold", action: fold)
             if hasChief { Button("Open Chief") { controller.openChief(projectKey: section.group.key) } }
+            ProjectColorMenu(key: section.group.key, name: section.group.name)
             Divider()
             Menu("New Session") { groupSessionMenu(section) }
             Divider()
@@ -782,6 +788,7 @@ struct SidebarView: View, SidebarType {
                     end: endDrag))
             if isExpanded(p.path) { chatRows(p, depth: depth + 1) }
         }
+        .background(Typography.shared.projectWash(Typography.iconKey(p.path)))
         .opacity(drag == .project(p.path) || draggedFolderHolds(tree.folder(of: p.path, in: section)) ? 0.4 : 1.0)
     }
 
@@ -1324,6 +1331,7 @@ private struct ProjectRow: View, SidebarType {
             Button(starred ? "unstar" : "star", action: toggleStar)
             Button(flagged != nil ? "done reviewing" : "flag for review", action: toggleFlag)
             Button("rename…", action: rename)
+            ProjectColorMenu(key: Typography.iconKey(project.path), name: project.name)
             if AppModel.shared.theme.user.emoticons { IconColorMenu(path: project.path, name: project.name) }
             if let folder { Button("take out of “\(folder)”", action: unfile) }
             Divider()

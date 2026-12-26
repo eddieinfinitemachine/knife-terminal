@@ -17,7 +17,7 @@ import KnifeKit
 //   Knife Terminal --qa usage <out.png> [--live] [--width N] [--dark|--light] [--scale S]
 //   Knife Terminal --qa recap <transcript.jsonl>
 //   Knife Terminal --qa new-project <out.png> [--live] [--query Q] [--dark|--light]   (the sidebar button and both sheets)
-//   Knife Terminal --qa type <out.png> [--custom] [--contrast] [--emoji] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
+//   Knife Terminal --qa type <out.png> [--custom] [--contrast] [--projects] [--emoji] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
 //   Knife Terminal --qa changelog <out.png> [--person NAME] [--dark|--light]   (this build's own history)
 //   Knife Terminal --qa sticky <out.png> [--replay raw.bytes --prompt "text"] [--width N] [--height N] [--dark|--light]   (the pinned prompt; clicks it too)
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
@@ -44,7 +44,7 @@ enum QAModes {
         case "chief-bridge"?: exit(chiefBridge())
         case "new-tabs"?: exit(newTabs(Array(rest.dropFirst())))
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge\n       --qa new-tabs <out.png> [--pick <agent> <model> <effort>] [--menu] [--dark|--light] [-newTabStart S] (a pick needs CFFIXED_USER_HOME)")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--projects] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge\n       --qa new-tabs <out.png> [--pick <agent> <model> <effort>] [--menu] [--dark|--light] [-newTabStart S] (a pick needs CFFIXED_USER_HOME)")
             exit(2)
         }
     }
@@ -233,10 +233,14 @@ enum QAModes {
         let theme = AppModel.shared.theme, type = Typography.shared
         type.saves = false
         func tab(_ id: Int, _ dir: String) -> TabModel {
-            TabModel(id: 990_100 + id, opts: TabOptions(cwd: "/tmp/knife-qa/" + dir, title: dir, lastActivity: Date()))
+            // the folder has to be there, or the shell stays where Knife was started and the tab is grouped under that
+            try? FileManager.default.createDirectory(atPath: "/tmp/knife-qa/" + dir, withIntermediateDirectories: true)
+            return TabModel(id: 990_100 + id, opts: TabOptions(cwd: "/tmp/knife-qa/" + dir, title: dir, lastActivity: Date()))
         }
         let tabs = [tab(1, "email-tool"), tab(2, "whop-pos"), tab(3, "rocket-site"), tab(4, "robot")]
-        defer { for t in tabs { t.terminate() } }
+        let second = tab(5, "email-tool") // a second tab in the first one's project
+        defer { for t in tabs + [second] { t.terminate() } }
+        second.context = "draft the reply"
         tabs[0].status = .needsInput; tabs[1].working = true; tabs[2].context = "fix the footer"
         var p = Typography.Prefs()
         if args.contains("--custom") {
@@ -259,6 +263,15 @@ enum QAModes {
         print("qa type: terminal \(term.font.fontName) \(term.font.pointSize) pt, text \(term.nativeForegroundColor.hex ?? "?"), dark \(theme.isDark)")
         print("qa type: \(Typography.families.count) fonts, \(Typography.monoFamilies.count) fixed-width")
         let controller = KnifeWindowController(bounds: NSRect(x: 0, y: 0, width: 400, height: 300))
+        if args.contains("--projects") { // the fixture tabs in the sidebar itself, two of their projects colored
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5)) // the shells reach their folders
+            for t in tabs + [second] { t.refreshRepoGroup() }
+            controller.tabs = [tabs[0], second, tabs[1], tabs[2]]
+            controller.activeId = tabs[0].id
+            type.setTint("Blue", for: tabs[0].repoGroup.key, in: \.projectTints)
+            type.setTint("#D9480F", for: tabs[1].repoGroup.key, in: \.projectTints)
+            if let p = Projects.list().first { type.setTint("Green", for: Typography.iconKey(p.path), in: \.projectTints) }
+        }
         var opened: Int?
         let content = HStack(alignment: .top, spacing: 0) {
             SidebarView(controller: controller).frame(width: 300)
@@ -285,15 +298,26 @@ enum QAModes {
         guard args.contains("--clicks"), code == 0, let window = host.window else { return code }
 
         // The first row's icon and its title, as the pointer would find them.
-        func event(_ kind: NSEvent.EventType, x: CGFloat) -> NSEvent {
-            NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 640 - 50), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        func event(_ kind: NSEvent.EventType, x: CGFloat, y: CGFloat = 50) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 640 - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
-        func menu(x: CGFloat) -> NSMenu? {
-            let e = event(.rightMouseDown, x: x)
+        func menu(x: CGFloat, y: CGFloat = 50) -> NSMenu? {
+            let e = event(.rightMouseDown, x: x, y: y)
             let m = host.hitTest(e.locationInWindow)?.menu(for: e) ?? host.menu(for: e)
             m?.update()
             return m
+        }
+        if args.contains("--projects") { // the sidebar's first project header, then its first tab: each sets the whole project
+            for (what, y, pick) in [("header", 84.0, "Purple"), ("tab", 109.0, "Default")] {
+                let m = menu(x: 60, y: y), colors = m?.items.first { $0.title == "Project Color" }?.submenu
+                colors?.update()
+                print("qa type: right-click on the \(what): \(m?.items.map(\.title) ?? []), colors \(colors?.items.map(\.title) ?? [])")
+                if let i = colors?.items.firstIndex(where: { $0.title == pick }) { colors?.performActionForItem(at: i) }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                print("qa type: after \(pick): \(type.prefs.projectTints ?? [:])")
+            }
+            return code
         }
         let onIcon = menu(x: 332), onTitle = menu(x: 380)
         print("qa type: right-click on the icon: \(onIcon?.items.map(\.title) ?? [])")
