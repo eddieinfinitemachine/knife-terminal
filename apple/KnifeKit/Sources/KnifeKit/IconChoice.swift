@@ -1,7 +1,7 @@
 import Foundation
 
 // ─── The two looks that are a matter of taste: folder icons, and the app's own icon ───
-// Kept per device under `key`. Set in Typography (⌘,) on the Mac and in Settings on the iPhone.
+// Kept per device under `key`. Set in Typography (⌥⌘,) on the Mac and in Settings on the iPhone.
 
 /// How a folder's icon is drawn, on the Mac and on the phone.
 public enum FolderIcons: String, CaseIterable, Sendable {

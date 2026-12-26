@@ -931,3 +931,12 @@ Joseph: "allow me to set a color for a whole project in sidebar". Branch `feat/p
 - [x] Kept per repo with the typography settings, so clones and worktrees share it; unset by default
 - [x] `--qa type --projects` (with `--clicks`: sets and clears it through the real menus)
 - [ ] By hand in the installed app: Custom Color…, and dragging tabs and projects that have a color
+
+# Default model for new tabs, and a Settings page (2026-12-26)
+
+Joseph: "clicking + in a project should auto-create with my preferred model - this should be a setting (add a settings page). right click should let me change the model". Branch `feat/default-model`, on top of an earlier session's launch flags.
+
+- [x] Settings window (⌘,): what new tabs start, each agent's model and effort. Typography moves to ⌥⌘,
+- [x] A project's `+`, `+ new tab` and ⌘T start it with no chooser; right-click a `+` for any model, that tab only
+- [x] Footer `claude on/off` becomes `new tabs: …`, which opens Settings
+- [ ] By hand in the installed app: click and right-click a project's `+`

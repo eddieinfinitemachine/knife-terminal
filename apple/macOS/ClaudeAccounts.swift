@@ -183,12 +183,14 @@ final class ClaudeAccounts: ObservableObject {
         return nil
     }
 
-    /// Shell command to launch a new Claude tab according to the current routing mode (or explicit override).
-    func launchCommand(account overrideId: String? = nil) -> String {
-        guard hasMultiple else { return "claude" }
+    /// Shell command to launch a new Claude tab according to the current routing mode (or explicit override),
+    /// on `model`, else the default model for new tabs.
+    func launchCommand(account overrideId: String? = nil, model: AgentModelFamily? = nil) -> String {
+        let flags = NewTabs.flags(.claude, model: model)
+        guard hasMultiple else { return "claude" + flags }
         let choice = overrideId ?? mode
-        if choice == "auto" { return Self.cliCommand }
-        return "\(Self.cliCommand) --account \(choice)"
+        if choice == "auto" { return Self.cliCommand + flags }
+        return "\(Self.cliCommand) --account \(choice)" + flags   // clauto reads its own flags first
     }
 
     /// Shell command to restore a new or continued Claude tab.

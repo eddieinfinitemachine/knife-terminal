@@ -71,7 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         appMenu.addItem(withTitle: "Changelog", action: #selector(showChangelog), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Typography…", action: #selector(toggleTypePanel), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        let type = appMenu.addItem(withTitle: "Typography…", action: #selector(toggleTypePanel), keyEquivalent: ",")
+        type.keyEquivalentModifierMask = [.command, .option]; type.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Make Default Terminal…", action: #selector(setDefault), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Install Claude Code Alert Hooks…", action: #selector(installHooks), keyEquivalent: "").target = self
@@ -91,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         main.addItem(withTitle: "Knife Terminal", action: nil, keyEquivalent: "").submenu = appMenu
 
         let shell = NSMenu(title: "Shell")
-        // titled by validateMenuItem: what ⌘T does depends on the footer's claude on/off
+        // titled by validateMenuItem: what ⌘T does is set in Settings
         shell.addItem(withTitle: "New Claude Tab", action: #selector(newTab), keyEquivalent: "t").target = self
         let agy = shell.addItem(withTitle: "New Antigravity Tab", action: #selector(newAgyTab), keyEquivalent: "t")
         agy.keyEquivalentModifierMask = [.command, .control]; agy.target = self
@@ -216,11 +218,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private var front: KnifeWindowController? { AppModel.shared.frontWindow() }
     @objc private func showChangelog() { ChangelogWindow.shared.show() }
+    @objc private func showSettings() { SettingsWindow.shared.show() }
     @objc private func newProject() { NewProject.ask(.create) }
     @objc private func pullProject() { NewProject.ask(.pull) }
     @objc private func adoptFolder() { NewProject.pickFolder() }
 
-    @objc private func newTab() { openTab(KnifeWindowController.autoClaude ? .claude : nil) }
+    /// What ⌘T starts: the default agent; Claude while new tabs ask (a shortcut has nowhere to ask).
+    private var shortcutAgent: Agent? { NewTabs.agent ?? (NewTabs.start == .ask ? .claude : nil) }
+    @objc private func newTab() { openTab(shortcutAgent) }
     @objc private func newAgyTab() { openTab(.agy) }
     @objc private func newAgyNYCTab() { (front ?? AppModel.shared.newWindow(withTab: false)).newAgyNYCTab() }
     @objc private func newCodexTab() { openTab(.codex) }
@@ -327,7 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     // Checkmark the active appearance mode; say what ⌘T will open; grey out text size at either end of its range.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(newTab) {
-            item.title = KnifeWindowController.autoClaude ? "New Claude Tab" : "New Shell Tab"
+            item.title = "New \(shortcutAgent.map { $0 == .agy ? "Antigravity" : $0.label } ?? "Shell") Tab"
         }
         if item.action == #selector(setAppearance(_:)), let raw = item.representedObject as? String {
             item.state = AppModel.shared.theme.mode.rawValue == raw ? .on : .off
