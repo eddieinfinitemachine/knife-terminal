@@ -22,7 +22,7 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
                 guard let sync = AppModel.shared.sync, await sync.publishNow(tab) else {
                     throw NSError(domain: "knife", code: 1, userInfo: [NSLocalizedDescriptionKey: "iCloud isn't available on this Mac."])
                 }
-                let share = try await sync.cloud.share(tabId: tab.id, title: "\(tab.emoji) \(tab.title)")
+                let share = try await sync.cloud.share(tabId: tab.id, title: tab.title)
                 let provider = NSItemProvider()
                 provider.registerCloudKitShare(share, container: sync.cloud.container)
                 let service = NSSharingService(named: .cloudSharing)!

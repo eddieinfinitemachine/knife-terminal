@@ -31,6 +31,11 @@ struct ZachLabel<Trailing: View>: View {
     var scale: CGFloat = 1          // the board's text scale (View › Bigger Text); the sidebar's is 1
     @ViewBuilder var trailing: () -> Trailing
     @ObservedObject private var theme = AppModel.shared.theme
+    @Environment(\.inSidebar) private var inSidebar
+
+    private func type(_ size: CGFloat, bold: Bool = false) -> Font {
+        inSidebar ? Typography.shared.sidebar(size, bold: bold) : ui(size, bold: bold)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -46,7 +51,7 @@ struct ZachLabel<Trailing: View>: View {
                         .padding(.trailing, folded == nil ? 8 : 6)
                 }
                 if let folded {
-                    Text(folded ? "▸" : "▾").font(ui(8 * scale)).foregroundStyle(theme.faint).padding(.trailing, 8)
+                    Text(folded ? "▸" : "▾").font(type(8 * scale)).foregroundStyle(theme.faint).padding(.trailing, 8)
                 }
                 Text(heading ? title : title.uppercased())
                     .tracking(heading ? 0 : 0.8)
@@ -56,7 +61,7 @@ struct ZachLabel<Trailing: View>: View {
                 Spacer(minLength: 0)
                 trailing()
             }
-            .font(heading ? ui(13 * scale, bold: true) : ui(10 * scale))
+            .font(heading ? type(13 * scale, bold: true) : type(10 * scale))
         }
         .padding(.horizontal, 12)
         .padding(.top, top)
@@ -144,7 +149,7 @@ struct ZachHeaderDot: View {
 }
 
 /// One line (wrapping) at the top of the sidebar: what each dot means.
-struct ZachDotKey: View {
+struct ZachDotKey: View, SidebarType {
     @ObservedObject private var theme = AppModel.shared.theme
 
     var body: some View {
@@ -217,7 +222,7 @@ struct ZachFlow: Layout {
 /// the dot in a fixed right-hand column. The word says whose move it is, which the dot alone left
 /// to memory; no emoji (the repo header has it). inkActive: the active row is a solid ink bar with
 /// paper text. Without zachDots the column holds the house dot.
-struct ZachTabRow: View {
+struct ZachTabRow: View, SidebarType {
     @ObservedObject var tab: TabModel
     @ObservedObject var theme = AppModel.shared.theme
     let active: Bool
@@ -322,10 +327,9 @@ enum WorkStatusWord {
     private static var widths: [String: CGFloat] = [:]
 
     static func width(size: CGFloat) -> CGFloat {
-        let name = AppModel.shared.theme.user.chromeFont?.regular ?? "HelveticaNowText-Regular"
-        let key = "\(name)|\(size)"
+        let font = Typography.shared.sidebarNSFont(size)
+        let key = "\(font.fontName)|\(font.pointSize)"
         if let w = widths[key] { return w }
-        let font = NSFont(name: name, size: size) ?? .systemFont(ofSize: size)
         // + 2: SwiftUI set "working" a point wider than AppKit measures it
         let w = ceil(WorkStatus.allCases.map { ($0.rawValue as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0) + 2
         widths[key] = w

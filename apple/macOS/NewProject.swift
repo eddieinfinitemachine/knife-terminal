@@ -280,7 +280,7 @@ struct PullProjectView: View {
 }
 
 /// The sidebar's button: a click chooses.
-struct NewProjectButton: View {
+struct NewProjectButton: View, SidebarType {
     @ObservedObject var theme = AppModel.shared.theme
 
     var body: some View {

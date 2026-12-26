@@ -67,6 +67,7 @@ struct ContentView: View {
     @AppStorage("sideWidth") private var sideWidth: Double = 220
     @AppStorage("gitPanel") private var gitPanel = false
     @AppStorage("usagePanel") private var usagePanel = false
+    @AppStorage("typePanel") private var typePanel = false
     @AppStorage("chatView") private var chatView = false
     @AppStorage("tasksView") private var tasksView = false
 
@@ -118,6 +119,10 @@ struct ContentView: View {
                 if gitPanel {
                     Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
                     GitPanel(controller: controller).frame(width: 280)
+                }
+                if typePanel {
+                    Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
+                    TypographyPanel().frame(width: 280)
                 }
             }
             FooterBar(controller: controller)
@@ -223,7 +228,7 @@ struct TerminalPane: NSViewRepresentable {
 
 // ─── Sidebar ───
 
-struct SidebarView: View {
+struct SidebarView: View, SidebarType {
     @ObservedObject var controller: KnifeWindowController
     @ObservedObject var theme = AppModel.shared.theme
     @State private var projects: [Project] = []
@@ -458,7 +463,7 @@ struct SidebarView: View {
                         Button(action: { AppModel.shared.openProject(p.path, cmd: "claude"); query = ""; searchFocused = false }) {
                             HStack(spacing: 6) {
                                 if theme.user.emoticons {
-                                    Text(Emoji.forPath(p.path)).font(.system(size: 12))
+                                    FolderSymbol(emoji: Emoji.forPath(p.path), path: p.path, name: p.name)
                                 }
                                 Text(p.name).font(ui(11)).lineLimit(1)
                                 Spacer(minLength: 0)
@@ -483,6 +488,8 @@ struct SidebarView: View {
             }
 
         }
+        .foregroundStyle(Typography.shared.sidebarText)
+        .environment(\.inSidebar, true)
         .onDrop(of: [.text], isTargeted: nil) { _ in
             endDrag()
             return true
@@ -599,6 +606,7 @@ struct SidebarView: View {
                 sameGroup: sameShownGroup, end: endDrag))
             .contextMenu {
                 Button("Rename…") { startTabRename(tab) } // this row's tab, as a double-click does
+                if theme.user.emoticons { IconColorMenu(path: tab.opts.cwd, name: tab.title) }
                 if theme.user.rightTitles { WorkStatusMenu(tab: tab) } // the style that shows the word
                 if tab.opts.guest == nil {
                     AgentMenu(dir: { tab.currentCwd ?? tab.opts.cwd })
@@ -620,7 +628,7 @@ struct SidebarView: View {
     private func tabTierHeader(_ tier: TabTierSection, folded: Bool) -> some View {
         HStack(spacing: 4) {
             Text(tier.tier.rawValue)
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(Typography.shared.sidebarSecondary)
             Text(folded ? "▸ \(tier.count)" : "\(tier.count)").foregroundStyle(.tertiary)
             Spacer(minLength: 0)
             if folded { foldedStatus(tier.urgency) }
@@ -679,7 +687,7 @@ struct SidebarView: View {
     private func tabGroupHeader(_ section: TabSection, folded: Bool, indent: CGFloat) -> some View {
         HStack(spacing: 4) {
             Text(section.group.name)
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(Typography.shared.sidebarSecondary)
                 .lineLimit(1).truncationMode(.tail)
             Text(folded ? "▸ \(section.ids.count)" : "\(section.ids.count)").foregroundStyle(.tertiary)
             Spacer(minLength: 0)
@@ -703,7 +711,7 @@ struct SidebarView: View {
         }
     }
 
-    /// The zach style's repo header: a hairline over it (sectionRules), the repo's emoji before its
+    /// The zach style's repo header: a hairline over it (sectionRules), the repo's symbol before its
     /// name (rightTitles), 11.5 pt. `underTier`: straight under a tier header, so it sits closer.
     private func zachGroupHeader(_ section: TabSection, folded: Bool, indent: CGFloat, underTier: Bool, tabs: [TabModel]) -> some View {
         let user = theme.user
@@ -711,8 +719,8 @@ struct SidebarView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if user.sectionRules { Rectangle().fill(ZachInk.rule).frame(height: 1).padding(.bottom, 4) }
             HStack(spacing: user.rightTitles ? 6 : 4) {
-                if user.rightTitles, user.emoticons, let emoji = tabs.first?.emoji {
-                    Text(emoji).font(.system(size: 11)).frame(width: 16)
+                if user.rightTitles, user.emoticons, let first = tabs.first {
+                    FolderSymbol(emoji: first.emoji, path: first.opts.cwd, size: 11, name: section.group.name)
                 }
                 Text(section.group.name)
                     .foregroundStyle(theme.muted)
@@ -990,7 +998,7 @@ struct SidebarView: View {
 
     private static func indent(_ depth: Int) -> CGFloat { CGFloat(depth) * 12 }
     /// Fixed so a folder dragged over one can tell its top, middle and bottom apart.
-    static let folderRowHeight: CGFloat = 21
+    static var folderRowHeight: CGFloat { 21 * max(1, Typography.shared.sidebarScale) }
 
     private func folderHeader(_ f: SidebarFolder, depth: Int, count: Int) -> some View {
         let shut = isFolderCollapsed(f.id)
@@ -1416,7 +1424,8 @@ enum PointerMenu {
     }
 }
 
-private struct ProjectRow: View {
+private struct ProjectRow: View, SidebarType {
+    @ObservedObject private var type = Typography.shared
     let project: Project
     let starred: Bool
     var flagged: Date? = nil    // flagged for review, when
@@ -1437,7 +1446,7 @@ private struct ProjectRow: View {
         let _ = Perf.projectRowBody()
         HStack(spacing: 6) {
             if AppModel.shared.theme.user.emoticons {
-                Text(Emoji.forPath(project.path)).font(.system(size: 12))
+                FolderSymbol(emoji: Emoji.forPath(project.path), path: project.path, name: project.name)
             }
             Text(project.name).font(ui(AppModel.shared.theme.user.chromeSizes ? 12.5 : 11)).lineLimit(1)
             if flagged != nil { Text("⚑").font(ui(9)).foregroundStyle(.secondary).fixedSize() }
@@ -1469,6 +1478,7 @@ private struct ProjectRow: View {
             Button(starred ? "unstar" : "star", action: toggleStar)
             Button(flagged != nil ? "done reviewing" : "flag for review", action: toggleFlag)
             Button("rename…", action: rename)
+            if AppModel.shared.theme.user.emoticons { IconColorMenu(path: project.path, name: project.name) }
             if let folder { Button("take out of “\(folder)”", action: unfile) }
             Divider()
             Button("move to active") { move(.active) }
@@ -1611,7 +1621,8 @@ private struct ProjectChatsMenu: View {
 }
 
 /// One of an expanded project's recent chats, under its row: title, ✓ when a tab has it, age.
-private struct ChatRow: View {
+private struct ChatRow: View, SidebarType {
+    @ObservedObject private var type = Typography.shared
     let chat: RecentChat
     let isOpen: Bool
     let indent: CGFloat
@@ -1661,7 +1672,8 @@ private enum FolderNaming {
 }
 
 /// Job request box: routed to a project and run in a job tab (same path as the phone).
-struct JobBox: View {
+struct JobBox: View, SidebarType {
+    @ObservedObject private var type = Typography.shared
     @State private var request = ""
 
     var body: some View {
@@ -1840,6 +1852,7 @@ struct FooterBar: View {
     @AppStorage("sidebarCollapsed") private var sidebarCollapsed = false
     @AppStorage("gitPanel") private var gitPanel = false
     @AppStorage("usagePanel") private var usagePanel = false
+    @AppStorage("typePanel") private var typePanel = false
     @AppStorage("chatView") private var chatView = false
     @AppStorage("tasksView") private var tasksView = false
     @AppStorage("chatZen") private var chatZen = false
@@ -1899,6 +1912,7 @@ struct FooterBar: View {
                         btn("sidebar", on: !sidebarCollapsed, help: "sidebar  ⌘B") { sidebarCollapsed.toggle() }
                         btn("git", on: gitPanel, help: "git panel  ⌘⌥B") { gitPanel.toggle() }
                         btn("usage", on: usagePanel, help: "this chat’s cost, and the limits of every AI account  ⌘⌥U") { usagePanel.toggle() }
+                        btn("type", on: typePanel, help: "typography: fonts, sizes and colors  ⌘,") { typePanel.toggle() }
                         sep
                         btn("find", help: "find in this tab  ⌘F · next ⌘G") {
                             let item = NSMenuItem()
@@ -2165,7 +2179,7 @@ struct FootButtonStyle: ButtonStyle {
     }
 }
 
-struct TabRow: View {
+struct TabRow: View, SidebarType {
     @ObservedObject var tab: TabModel
     @ObservedObject var theme = AppModel.shared.theme
     let active: Bool
@@ -2185,7 +2199,7 @@ struct TabRow: View {
         HStack(spacing: 6) {
             PulseDot(color: tab.attention ? signalOrange : (tab.working ? accent : .clear), size: 6, pulsing: isPulsing)
             if theme.user.emoticons {
-                Text(tab.emoji).font(.system(size: 12))
+                FolderSymbol(emoji: tab.emoji, path: tab.opts.cwd, name: tab.title)
             }
             label.font(ui(11, bold: active)).lineLimit(1).truncationMode(.tail)
                 .foregroundStyle(active ? theme.tabActive : theme.tabInactive)
@@ -2199,7 +2213,7 @@ struct TabRow: View {
             } else if let word = statusWord {
                 Text(word)
                     .font(ui(9))
-                    .foregroundStyle(tab.status == .needsInput ? signalOrange : Color.secondary)
+                    .foregroundStyle(tab.status == .needsInput ? signalOrange : Typography.shared.sidebarSecondary)
             }
         }
         .padding(.leading, 10 + indent).padding(.trailing, 10).padding(.vertical, 4)
@@ -2223,7 +2237,7 @@ struct TabRow: View {
             ?? (tab.title, tab.context)
         guard let c = context else { return Text(name) }
         return Text(name) + Text(" | " + c).font(ui(11))
-            .foregroundColor(active ? Color.secondary : Color.secondary.opacity(0.6))
+            .foregroundColor(Typography.shared.sidebarSecondary.opacity(active ? 1 : 0.6))
     }
 
     private var isPulsing: Bool { tab.working && !tab.attention }

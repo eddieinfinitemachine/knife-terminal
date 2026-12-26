@@ -4,7 +4,7 @@ import AppKit
 /// Sidebar sections under "+ new tab": prompts saved for everywhere, prompts kept to the active
 /// tab's repo (any clone or worktree of it), and the clipboard pile. A click puts the text where
 /// you're typing in the active tab without sending it, so you can add to it first.
-struct PromptSections: View {
+struct PromptSections: View, SidebarType {
     let controller: KnifeWindowController
     let repo: RepoKey?   // the active tab's; nil hides the repo section
     /// The zach style's numbered headers: the number the first one (prompts) gets; nil = house headers.
@@ -164,7 +164,7 @@ struct PromptSections: View {
 
     private func row(_ label: String, dim: Bool = false, help: String?, action: @escaping () -> Void) -> some View {
         Text(label).font(ui(theme.user.chromeSizes ? 12.5 : 11)).lineLimit(1).truncationMode(.tail)
-            .foregroundStyle(dim ? Color.secondary.opacity(0.6) : Color.primary)
+            .foregroundStyle(dim ? AnyShapeStyle(Typography.shared.sidebarSecondary.opacity(0.6)) : AnyShapeStyle(.primary))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10).padding(.vertical, 3)
             .contentShape(Rectangle())

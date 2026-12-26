@@ -152,7 +152,7 @@ struct BoardView: View {
         let bg = tab.background
         let bgCount = bg.agents + bg.commands.count
         return BoardItem(
-            id: tab.id, emoji: tab.emoji, title: tab.title, context: tab.context, agent: c.agent,
+            id: tab.id, emoji: tab.emoji, folder: tab.opts.cwd, title: tab.title, context: tab.context, agent: c.agent,
             section: BoardSection.of(needsInput: needsInput, ask: ask != nil, working: working),
             working: working, attention: tab.attention, unread: tab.status == .ready,
             background: bgCount > 0 ? "\(bgCount) in background" : nil, backgroundHelp: TabDot.backgroundHelp(bg),

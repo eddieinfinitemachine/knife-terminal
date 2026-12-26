@@ -68,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             appMenu.addItem(withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = updaterController
         }
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Typography…", action: #selector(toggleTypePanel), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Make Default Terminal…", action: #selector(setDefault), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Install Claude Code Alert Hooks…", action: #selector(installHooks), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
@@ -231,6 +233,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     @objc private func toggleGitPanel() {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "gitPanel"), forKey: "gitPanel")
+    }
+    @objc private func toggleTypePanel() {
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "typePanel"), forKey: "typePanel")
     }
     @objc private func toggleUsagePanel() {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "usagePanel"), forKey: "usagePanel")

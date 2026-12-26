@@ -14,6 +14,7 @@ import KnifeKit
 //   Knife Terminal --qa usage <out.png> [--live] [--width N] [--dark|--light] [--scale S]
 //   Knife Terminal --qa recap <transcript.jsonl>
 //   Knife Terminal --qa new-project <out.png> [--live] [--query Q] [--dark|--light]   (the sidebar button and both sheets)
+//   Knife Terminal --qa type <out.png> [--custom] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
 
 @MainActor
@@ -30,6 +31,7 @@ enum QAModes {
         case "usage"?: exit(usage(Array(rest.dropFirst())))
         case "recap"?: exit(recap(Array(rest.dropFirst())))
         case "agy-titles"?: exit(AgyTitles.qa())
+        case "type"?: exit(typography(Array(rest.dropFirst())))
         case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         default:
             print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa agy-titles")
@@ -146,6 +148,100 @@ enum QAModes {
         let code = snapshot(host, size: size, to: out, label: "qa rows")
         for (t, _, _) in rows { t.terminate() }
         return code
+    }
+
+    // ─── typography ───
+
+    /// This Mac's project list, fixture tab rows, a terminal and the panel. `--custom` tries settings on
+    /// (never saved); -textSize N and -userStyle S as arguments set the rest.
+    private static func typography(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa type: give an output .png path"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let theme = AppModel.shared.theme, type = Typography.shared
+        type.saves = false
+        func tab(_ id: Int, _ dir: String) -> TabModel {
+            TabModel(id: 990_100 + id, opts: TabOptions(cwd: "/tmp/knife-qa/" + dir, title: dir, lastActivity: Date()))
+        }
+        let tabs = [tab(1, "email-tool"), tab(2, "whop-pos"), tab(3, "rocket-site"), tab(4, "robot")]
+        defer { for t in tabs { t.terminate() } }
+        tabs[0].status = .needsInput; tabs[1].working = true; tabs[2].context = "fix the footer"
+        var p = Typography.Prefs()
+        if args.contains("--custom") {
+            p.sidebarFont = "Georgia"; p.sidebarScale = 16.0 / 11; p.sidebarDark = "#FFB454"; p.sidebarLight = "#7A3E00"
+            p.termFont = "Menlo"; p.termDark = "#7CFC9A"; p.termLight = "#00521B"
+            p.iconTint = "Teal"
+            p.iconTints = [Typography.iconKey(tabs[0].opts.cwd): "Red", Typography.iconKey(tabs[1].opts.cwd): "#FF00FF"]
+        }
+        type.prefs = p
+        let term = tabs[3].view
+        theme.style(terminal: term)
+        print("qa type: terminal \(term.font.fontName) \(term.font.pointSize) pt, text \(term.nativeForegroundColor.hex ?? "?"), dark \(theme.isDark)")
+        print("qa type: \(Typography.families.count) fonts, \(Typography.monoFamilies.count) fixed-width")
+        let controller = KnifeWindowController(bounds: NSRect(x: 0, y: 0, width: 400, height: 300))
+        var opened: Int?
+        let content = HStack(alignment: .top, spacing: 0) {
+            SidebarView(controller: controller).frame(width: 300)
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.offset) { i, t in
+                    TabRow(tab: t, active: i == 2, activate: { opened = i }, close: {}, rename: {})
+                        .onDrag { NSItemProvider(object: "qa" as NSString) }
+                        .contextMenu { Button("Rename…") {}; IconColorMenu(path: t.opts.cwd, name: t.title) }
+                }
+                QATerminal(view: term).frame(height: 200).padding(8)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 38).frame(width: 420)
+            .foregroundStyle(type.sidebarText).environment(\.inSidebar, true)
+            Divider()
+            TypographyPanel().frame(width: 280)
+        }
+        .frame(height: 640)
+        .background(Color(nsColor: theme.nsColor(theme.current.background)))
+        let host = NSHostingView(rootView: content)
+        term.feed(text: "\u{1b}[2J\u{1b}[Hjoseph@mac ~ % ls\r\nREADME.md  apple  docs\r\n\u{1b}[31mred stays red\u{1b}[0m\r\n")
+        let code = snapshot(host, size: NSSize(width: 1002, height: 640), to: out, label: "qa type")
+        guard args.contains("--clicks"), code == 0, let window = host.window else { return code }
+
+        // The first row's icon and its title, as the pointer would find them.
+        func event(_ kind: NSEvent.EventType, x: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 640 - 50), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        func menu(x: CGFloat) -> NSMenu? {
+            let e = event(.rightMouseDown, x: x)
+            let m = host.hitTest(e.locationInWindow)?.menu(for: e) ?? host.menu(for: e)
+            m?.update()
+            return m
+        }
+        let onIcon = menu(x: 332), onTitle = menu(x: 380)
+        print("qa type: right-click on the icon: \(onIcon?.items.map(\.title) ?? [])")
+        print("qa type: right-click on the title: \(onTitle?.items.map(\.title) ?? [])")
+        if let i = onIcon?.items.firstIndex(where: { $0.title == "Green" }) {
+            onIcon?.performActionForItem(at: i)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+        print("qa type: after Green: \(type.prefs.iconTints?[Typography.iconKey(tabs[0].opts.cwd)] ?? "none")")
+        // Clicks only land in a window that's up, so it goes up far off every screen. One click a run: AppKit
+        // swallows a second made-up one.
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        NSApp.postEvent(event(.leftMouseUp, x: 332), atStart: false) // a drag source waits for it in the queue
+        NSApp.sendEvent(event(.leftMouseDown, x: 332))
+        let end = Date().addingTimeInterval(1)
+        while Date() < end {
+            if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+        }
+        print("qa type: a left click on the icon opened row \(opened.map(String.init) ?? "none")")
+        return code
+    }
+
+    private struct QATerminal: NSViewRepresentable {
+        let view: KnifeTermView
+        func makeNSView(context: Context) -> KnifeTermView { view }
+        func updateNSView(_ v: KnifeTermView, context: Context) {}
     }
 
     // ─── new project ───

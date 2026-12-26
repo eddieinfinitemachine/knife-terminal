@@ -821,7 +821,7 @@ struct ZachTierHeaderRow: View {
     }
 }
 
-// ─── Nested Repo Group Header ("🔪 knife-terminal 1  +") ───
+// ─── Nested Repo Group Header ("knife-terminal 1  +", its symbol first) ───
 
 struct ZachRepoHeaderRow: View {
     let group: SessionRepoGroup
@@ -844,7 +844,7 @@ struct ZachRepoHeaderRow: View {
             HStack(spacing: 0) {
                 Button(action: onToggle) {
                     HStack(spacing: 7) {
-                        Text(group.emoji)
+                        Image(systemName: Emoji.symbol(for: group.emoji))
                             .font(.system(size: 14))
                             .frame(width: 20, alignment: .center)
                             .accessibilityHidden(true)
@@ -1103,7 +1103,7 @@ struct ProjectRow: View {
 
     private var rowLabel: some View {
         HStack(spacing: 10) {
-            Text(Emoji.forPath(project.path))
+            Image(systemName: Emoji.symbol(for: Emoji.forPath(project.path)))
                 .font(.system(size: 15))
                 .frame(width: 20, alignment: .center)
                 .accessibilityHidden(true)
