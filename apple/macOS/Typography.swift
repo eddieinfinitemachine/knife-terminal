@@ -18,6 +18,8 @@ final class Typography: ObservableObject {
         // Text colors ("#RRGGBB") are kept per appearance: one that reads on dark vanishes on light.
         var sidebarDark: String?, sidebarLight: String?
         var termDark: String?, termLight: String?
+        // How strongly the sidebar's quieter parts are drawn, 0–1 (see `Strength`).
+        var sidebarLabels: Double?, sidebarDetails: Double?, sidebarLines: Double?, sidebarSelection: Double?
         var iconTint: String?         // icons without a color of their own; a Tint name or "#RRGGBB"
         var iconTints: [String: String]?   // TabGroupID key (a repo's clones share one) → tint
     }
@@ -72,10 +74,39 @@ final class Typography: ObservableObject {
     var sidebarColor: Color? {
         (AppModel.shared.theme.isDark ? prefs.sidebarDark : prefs.sidebarLight).flatMap(NSColor.init(hex:)).map { Color(nsColor: $0) }
     }
-    /// `.primary` in the sidebar; `.secondary` and `.tertiary` under it follow by themselves.
-    var sidebarText: AnyShapeStyle { sidebarColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary) }
-    /// For the places that need a Color and so can't follow: Color.secondary, or the chosen color dimmed like it.
-    var sidebarSecondary: Color { sidebarColor?.opacity(0.6) ?? .secondary }
+    /// What the quieter parts are drawn at in the system's own look, as a share of the main text (which is
+    /// itself 85% ink): where the panel's sliders start. Unset draws the system styles, not these.
+    enum Strength { static let labels = 0.65, details = 0.3, lines = 0.12, selection = 0.16 }
+
+    /// The sidebar's `.primary`, `.secondary` and `.tertiary`.
+    var sidebarLevels: (AnyShapeStyle, AnyShapeStyle, AnyShapeStyle) {
+        let text = sidebarColor ?? .primary
+        func level(_ strength: Double?, _ system: HierarchicalShapeStyle) -> AnyShapeStyle {
+            strength.map { AnyShapeStyle(text.opacity($0)) } ?? AnyShapeStyle(system)
+        }
+        return (sidebarColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary),
+                level(prefs.sidebarLabels, .secondary), level(prefs.sidebarDetails, .tertiary))
+    }
+    /// The dimmer text said outright, `usual` until its slider is moved. A bare `Text` needs this: it works out
+    /// `.secondary` and `.tertiary` from its own color and never sees the levels set above it.
+    func labelInk(_ usual: AnyShapeStyle = AnyShapeStyle(.secondary)) -> AnyShapeStyle {
+        prefs.sidebarLabels == nil ? usual : sidebarLevels.1
+    }
+    func detailInk(_ usual: AnyShapeStyle = AnyShapeStyle(.tertiary)) -> AnyShapeStyle {
+        prefs.sidebarDetails == nil ? usual : sidebarLevels.2
+    }
+    /// The same two for the places that need a Color, and so can't take a level.
+    var sidebarSecondary: Color {
+        if let s = prefs.sidebarLabels { return (sidebarColor ?? .primary).opacity(s) }
+        return sidebarColor?.opacity(0.6) ?? .secondary
+    }
+    var sidebarTertiary: Color {
+        if let s = prefs.sidebarDetails { return (sidebarColor ?? .primary).opacity(s) }
+        return sidebarSecondary.opacity(0.6)
+    }
+    var sidebarLine: Color { .primary.opacity(prefs.sidebarLines ?? Strength.lines) }
+    /// The highlight behind the selected row; `usual` where a row's own differs from the tab rows'.
+    func sidebarSelection(_ usual: Double = Strength.selection) -> Color { .primary.opacity(prefs.sidebarSelection ?? usual) }
 
     /// A family's PostScript name in regular or bold; nil when it isn't installed (any more).
     private static var faces: [String: String?] = [:]
@@ -195,6 +226,19 @@ final class ColorPick: NSObject {
 extension SidebarType {
     func ui(_ size: CGFloat, bold: Bool = false) -> Font { Typography.shared.sidebar(size, bold: bold) }
     func mono(_ size: CGFloat, bold: Bool = false) -> Font { Typography.shared.sidebar(size, bold: bold) }
+    func labelInk(_ usual: AnyShapeStyle = AnyShapeStyle(.secondary)) -> AnyShapeStyle { Typography.shared.labelInk(usual) }
+    func detailInk(_ usual: AnyShapeStyle = AnyShapeStyle(.tertiary)) -> AnyShapeStyle { Typography.shared.detailInk(usual) }
+}
+
+/// The sidebar's text levels over everything in it. One modifier whatever is set: switching between two would
+/// rebuild the sidebar and lose its search and scroll.
+struct SidebarInk: ViewModifier {
+    @ObservedObject private var type = Typography.shared
+
+    func body(content: Content) -> some View {
+        let (text, labels, details) = type.sidebarLevels
+        content.foregroundStyle(text, labels, details).environment(\.inSidebar, true)
+    }
 }
 
 /// Set on the sidebar for the pieces it shares with the board (ZachLabel, FolderSymbol).

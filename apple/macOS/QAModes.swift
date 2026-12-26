@@ -17,7 +17,7 @@ import KnifeKit
 //   Knife Terminal --qa usage <out.png> [--live] [--width N] [--dark|--light] [--scale S]
 //   Knife Terminal --qa recap <transcript.jsonl>
 //   Knife Terminal --qa new-project <out.png> [--live] [--query Q] [--dark|--light]   (the sidebar button and both sheets)
-//   Knife Terminal --qa type <out.png> [--custom] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
+//   Knife Terminal --qa type <out.png> [--custom] [--contrast] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
 //   Knife Terminal --qa chief-bridge   (a phone, two Macs and two stand-in Chiefs, in memory: no iCloud, no daemon)
 
@@ -39,7 +39,7 @@ enum QAModes {
         case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         case "chief-bridge"?: exit(chiefBridge())
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--clicks] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--clicks] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge")
             exit(2)
         }
     }
@@ -240,6 +240,9 @@ enum QAModes {
             p.iconTint = "Teal"
             p.iconTints = [Typography.iconKey(tabs[0].opts.cwd): "Red", Typography.iconKey(tabs[1].opts.cwd): "#FF00FF"]
         }
+        if args.contains("--contrast") {
+            p.sidebarLabels = 1; p.sidebarDetails = 0.8; p.sidebarLines = 0.5; p.sidebarSelection = 0.35
+        }
         type.prefs = p
         let term = tabs[3].view
         theme.style(terminal: term)
@@ -260,7 +263,7 @@ enum QAModes {
                 Spacer(minLength: 0)
             }
             .padding(.top, 38).frame(width: 420)
-            .foregroundStyle(type.sidebarText).environment(\.inSidebar, true)
+            .modifier(SidebarInk())
             Divider()
             TypographyPanel().frame(width: 280)
         }

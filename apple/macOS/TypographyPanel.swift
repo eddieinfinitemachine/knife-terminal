@@ -33,9 +33,12 @@ struct TypographyPanel: View {
     @ViewBuilder private var sidebar: some View {
         let p = type.prefs
         let base = theme.user.chromeSizes ? 13.0 : 11.0 // a tab row's size in this style
-        section("sidebar", changed: p.sidebarFont != nil || p.sidebarScale != nil || p.sidebarDark != nil || p.sidebarLight != nil) {
+        section("sidebar", changed: p.sidebarFont != nil || p.sidebarScale != nil || p.sidebarDark != nil || p.sidebarLight != nil
+                || p.sidebarLabels != nil || p.sidebarDetails != nil || p.sidebarLines != nil || p.sidebarSelection != nil) {
             type.prefs.sidebarFont = nil; type.prefs.sidebarScale = nil
             type.prefs.sidebarDark = nil; type.prefs.sidebarLight = nil
+            type.prefs.sidebarLabels = nil; type.prefs.sidebarDetails = nil
+            type.prefs.sidebarLines = nil; type.prefs.sidebarSelection = nil
         }
         fontRow("Sidebar font", families: Typography.families, system: "San Francisco", selection: $type.prefs.sidebarFont)
         sizeRow("Sidebar size", value: Binding(
@@ -43,6 +46,12 @@ struct TypographyPanel: View {
             set: { type.prefs.sidebarScale = $0 == base ? nil : $0 / base }),
                 range: (Typography.sidebarScales.lowerBound * base).rounded(.up)...(Typography.sidebarScales.upperBound * base).rounded(.down))
         colorRow("Sidebar text color", hex: theme.isDark ? $type.prefs.sidebarDark : $type.prefs.sidebarLight, unset: .labelColor)
+        Text("opacity").font(mono(10)).foregroundStyle(theme.muted).padding(.top, 4)
+        strengthRow("labels", $type.prefs.sidebarLabels, usual: Typography.Strength.labels, help: "tabs you’re not in, section and repo names")
+        strengthRow("details", $type.prefs.sidebarDetails, usual: Typography.Strength.details, help: "counts, arrows, ages and hints")
+        strengthRow("lines", $type.prefs.sidebarLines, usual: Typography.Strength.lines, help: "the rules between sections and beside the sidebar")
+        // no higher: past this the highlight swallows the row's text
+        strengthRow("selection", $type.prefs.sidebarSelection, usual: Typography.Strength.selection, to: 0.5, help: "the highlight behind the tab you’re in")
     }
 
     @ViewBuilder private var commandLine: some View {
@@ -136,6 +145,23 @@ struct TypographyPanel: View {
             Text("\(Int(value.wrappedValue)) pt").font(mono(11)).monospacedDigit().frame(width: 36, alignment: .trailing)
             Stepper(name, value: whole, in: range, step: 1).labelsHidden()
         }
+    }
+
+    /// In whole percent; back at `usual` it's unset again.
+    private func strengthRow(_ label: String, _ value: Binding<Double?>, usual: Double, to top: Double = 1, help: String) -> some View {
+        let percent = Binding<Double>(
+            get: { ((value.wrappedValue ?? usual) * 100).rounded() },
+            set: { v in
+                let p = v.rounded()
+                guard p != ((value.wrappedValue ?? usual) * 100).rounded() else { return }
+                value.wrappedValue = p == (usual * 100).rounded() ? nil : p / 100
+            })
+        return HStack(spacing: 8) {
+            Text(label).font(mono(11)).frame(width: 62, alignment: .leading)
+            Slider(value: percent, in: 0...(top * 100)) { Text("Sidebar \(label) opacity") }.labelsHidden().controlSize(.small)
+            Text("\(Int(percent.wrappedValue))%").font(mono(11)).monospacedDigit().frame(width: 36, alignment: .trailing)
+        }
+        .help(help)
     }
 
     /// `hex` is the current appearance's; `unset` is what shows while none is chosen.

@@ -78,7 +78,7 @@ struct ContentView: View {
                     SidebarView(controller: controller)
                         .frame(width: max(160, min(480, sideWidth)))
                     Rectangle()
-                        .fill(Color.primary.opacity(0.12))
+                        .fill(Typography.shared.sidebarLine)
                         .frame(width: 1)
                         .overlay(
                             Rectangle().fill(Color.clear).frame(width: 7)
@@ -336,7 +336,7 @@ struct SidebarView: View, SidebarType {
                             Text("+").font(ui(12))
                             Text("new tab").font(ui(theme.user.chromeSizes ? 12.5 : 11))
                         }
-                        .foregroundStyle(theme.muted)
+                        .foregroundStyle(labelInk(theme.muted))
                         .padding(.horizontal, 10).padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
@@ -373,7 +373,7 @@ struct SidebarView: View, SidebarType {
                             Text("+").font(ui(12))
                             Text("new agent ▾").font(ui(11))
                         }
-                        .foregroundStyle(theme.muted)
+                        .foregroundStyle(labelInk(theme.muted))
                         .padding(.horizontal, 10).padding(.vertical, 4)
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -383,7 +383,7 @@ struct SidebarView: View, SidebarType {
                         .onPreferenceChange(NextSectionNumber.self) { projectsNumber = $0 }
 
                     if !theme.user.sectionRules { // the zach style's sections carry their own rules
-                        Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
+                        Rectangle().fill(Typography.shared.sidebarLine).frame(height: 1)
                             .padding(.vertical, 6)
                     }
                     if theme.user.numberedLabels {
@@ -443,7 +443,7 @@ struct SidebarView: View, SidebarType {
                         .contextMenu { rootsMenu }
                     } else {
                         if !matchedTabs.isEmpty {
-                            Text("open sessions").font(ui(9)).foregroundStyle(.tertiary)
+                            Text("open sessions").font(ui(9)).foregroundStyle(detailInk())
                                 .padding(.horizontal, 10).padding(.top, 4)
                             ForEach(matchedTabs) { tab in
                                 tabRow(tab, groupName: "", indent: 0, dormant: false)
@@ -462,7 +462,7 @@ struct SidebarView: View, SidebarType {
                                 Spacer(minLength: 0)
                                 Text("clone").font(ui(9))
                             }
-                            .foregroundStyle(theme.muted)
+                            .foregroundStyle(labelInk(theme.muted))
                             .padding(.horizontal, 10).padding(.vertical, 3)
                             .contentShape(Rectangle())
                         }
@@ -481,8 +481,7 @@ struct SidebarView: View, SidebarType {
             }
 
         }
-        .foregroundStyle(Typography.shared.sidebarText)
-        .environment(\.inSidebar, true)
+        .modifier(SidebarInk())
         .onDrop(of: [.text], isTargeted: nil) { _ in
             endDrag()
             return true
@@ -622,7 +621,7 @@ struct SidebarView: View, SidebarType {
         HStack(spacing: 4) {
             Text(tier.tier.rawValue)
                 .foregroundStyle(Typography.shared.sidebarSecondary)
-            Text(folded ? "▸ \(tier.count)" : "\(tier.count)").foregroundStyle(.tertiary)
+            Text(folded ? "▸ \(tier.count)" : "\(tier.count)").foregroundStyle(detailInk())
             Spacer(minLength: 0)
             if folded { foldedStatus(tier.urgency) }
         }
@@ -810,7 +809,7 @@ struct SidebarView: View, SidebarType {
         if let list = chats[p.path] {
             VStack(alignment: .leading, spacing: 1) {
                 if list.isEmpty {
-                    Text("no chats yet").font(ui(11)).foregroundStyle(.tertiary)
+                    Text("no chats yet").font(ui(11)).foregroundStyle(detailInk())
                         .padding(.leading, 10 + Self.indent(depth)).padding(.trailing, 10).padding(.vertical, 3)
                 }
                 ForEach(list) { c in
@@ -865,9 +864,9 @@ struct SidebarView: View, SidebarType {
     private func folderHeader(_ f: SidebarFolder, depth: Int, count: Int) -> some View {
         let shut = isFolderCollapsed(f.id)
         return HStack(spacing: 6) {
-            Text(shut ? "▸" : "▾").font(ui(10)).foregroundStyle(.tertiary).frame(width: 14)
-            Text(f.name).font(ui(theme.user.chromeSizes ? 12 : 11)).foregroundStyle(.secondary).lineLimit(1)
-            if shut { Text("\(count)").font(ui(10)).foregroundStyle(.tertiary) }
+            Text(shut ? "▸" : "▾").font(ui(10)).foregroundStyle(detailInk()).frame(width: 14)
+            Text(f.name).font(ui(theme.user.chromeSizes ? 12 : 11)).foregroundStyle(labelInk()).lineLimit(1)
+            if shut { Text("\(count)").font(ui(10)).foregroundStyle(detailInk()) }
             Spacer(minLength: 0)
         }
         .padding(.leading, 10 + Self.indent(depth)).padding(.trailing, 10)
@@ -950,13 +949,13 @@ struct SidebarView: View, SidebarType {
     private func houseSectionHeader(_ section: ProjectSection) -> some View {
         HStack(spacing: 4) {
             Text(section == .starred ? "★" : section.rawValue)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(labelInk())
             if isCollapsed(section) {
                 Text("▸ \(projects(in: section).count)")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(detailInk())
             } else if section == .review {
                 Text("\(projects(in: section).count)")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(detailInk())
             }
             Spacer(minLength: 0)
         }
@@ -1311,11 +1310,11 @@ private struct ProjectRow: View, SidebarType {
                 FolderSymbol(emoji: Emoji.forPath(project.path), path: project.path, name: project.name)
             }
             Text(project.name).font(ui(AppModel.shared.theme.user.chromeSizes ? 12.5 : 11)).lineLimit(1)
-            if flagged != nil { Text("⚑").font(ui(9)).foregroundStyle(.secondary).fixedSize() }
+            if flagged != nil { Text("⚑").font(ui(9)).foregroundStyle(labelInk()).fixedSize() }
             Spacer(minLength: 0)
             if hovering {
                 Button(action: toggleStar) {
-                    Text(starred ? "★" : "☆").font(ui(11)).foregroundStyle(.secondary)
+                    Text(starred ? "★" : "☆").font(ui(11)).foregroundStyle(labelInk())
                 }
                 .buttonStyle(.plain)
             }
@@ -1323,7 +1322,7 @@ private struct ProjectRow: View, SidebarType {
             // click stays here and doesn't reach the row's tap (which opens a new chat).
             if let toggleExpand, hovering || expanded {
                 Button(action: toggleExpand) {
-                    Text(expanded ? "▾" : "▸").font(ui(11)).foregroundStyle(.secondary)
+                    Text(expanded ? "▾" : "▸").font(ui(11)).foregroundStyle(labelInk())
                         .frame(width: 12).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1492,10 +1491,10 @@ private struct ChatRow: View, SidebarType {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(chat.title).font(ui(11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            Text(chat.title).font(ui(11)).foregroundStyle(labelInk()).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
-            if isOpen { Text("✓").font(ui(9)).foregroundStyle(.secondary) }
-            Text(RecentChats.age(chat.modified)).font(ui(9)).foregroundStyle(.tertiary)
+            if isOpen { Text("✓").font(ui(9)).foregroundStyle(labelInk()) }
+            Text(RecentChats.age(chat.modified)).font(ui(9)).foregroundStyle(detailInk())
         }
         .padding(.leading, 10 + indent).padding(.trailing, 10).padding(.vertical, 3)
         .contentShape(Rectangle())
@@ -1539,7 +1538,7 @@ struct JobBox: View, SidebarType {
     @State private var request = ""
 
     var body: some View {
-        Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1).padding(.vertical, 6)
+        Rectangle().fill(type.sidebarLine).frame(height: 1).padding(.vertical, 6)
         TextField("ask — routed to a project, run in a job tab", text: $request, axis: .vertical)
             .textFieldStyle(.plain).font(ui(11)).lineLimit(1...4)
             .padding(.horizontal, 10).padding(.bottom, 4)
@@ -2073,12 +2072,12 @@ struct TabRow: View, SidebarType {
                 FolderSymbol(emoji: tab.emoji, path: tab.opts.cwd, name: tab.title)
             }
             label.font(ui(11, bold: active)).lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(active ? theme.tabActive : theme.tabInactive)
+                .foregroundStyle(active ? theme.tabActive : labelInk(theme.tabInactive))
             Spacer(minLength: 0)
-            if tab.opts.guest != nil { Text(tab.opts.machine ?? "shared").font(mono(9)).foregroundStyle(.secondary) }
+            if tab.opts.guest != nil { Text(tab.opts.machine ?? "shared").font(mono(9)).foregroundStyle(labelInk()) }
             if hovering {
                 Button(action: close) {
-                    Text("×").font(ui(11)).foregroundStyle(theme.muted)
+                    Text("×").font(ui(11)).foregroundStyle(labelInk(theme.muted))
                 }
                 .buttonStyle(.plain)
             } else if let word = statusWord {
@@ -2088,7 +2087,7 @@ struct TabRow: View, SidebarType {
             }
         }
         .padding(.leading, 10 + indent).padding(.trailing, 10).padding(.vertical, 4)
-        .background(active ? Color.primary.opacity(0.16) : Color.clear)
+        .background(active ? Typography.shared.sidebarSelection() : Color.clear)
         .overlay(alignment: .leading) {
             if active { Rectangle().fill(accent).frame(width: 3) }
         }
@@ -2108,7 +2107,7 @@ struct TabRow: View, SidebarType {
             ?? (tab.title, tab.context)
         guard let c = context else { return Text(name) }
         return Text(name) + Text(" | " + c).font(ui(11))
-            .foregroundColor(Typography.shared.sidebarSecondary.opacity(active ? 1 : 0.6))
+            .foregroundColor(active ? Typography.shared.sidebarSecondary : Typography.shared.sidebarTertiary)
     }
 
     private var isPulsing: Bool { tab.working && !tab.attention }

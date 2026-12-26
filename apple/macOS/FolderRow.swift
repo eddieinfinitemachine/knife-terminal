@@ -31,14 +31,14 @@ struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
     var body: some View {
         let user = theme.user, zach = user.sectionRules || user.rightTitles
         VStack(alignment: .leading, spacing: 0) {
-            if user.sectionRules { Rectangle().fill(ZachInk.rule).frame(height: 1).padding(.leading, 10 + indent).padding(.trailing, 12) }
+            if user.sectionRules { Rectangle().fill(Typography.shared.sidebarLine).frame(height: 1).padding(.leading, 10 + indent).padding(.trailing, 12) }
             HStack(spacing: 0) {
                 Button(action: open ?? fold) {
                     HStack(spacing: user.rightTitles ? 6 : 4) {
                         if let emoji { FolderSymbol(emoji: emoji, path: path, size: 11, name: name) }
                         Text(name).lineLimit(1).truncationMode(.tail)
-                            .foregroundStyle(selected ? AnyShapeStyle(.primary) : zach ? theme.muted : AnyShapeStyle(.secondary))
-                        Text("\(count)").foregroundStyle(zach ? theme.faint : AnyShapeStyle(.tertiary)).fixedSize()
+                            .foregroundStyle(selected ? AnyShapeStyle(.primary) : zach ? labelInk(theme.muted) : labelInk())
+                        Text("\(count)").foregroundStyle(zach ? detailInk(theme.faint) : detailInk()).fixedSize()
                     }
                     .padding(.leading, 10 + indent)
                     .modifier(RowTall(above: above, below: below))
@@ -51,7 +51,7 @@ struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
                 .accessibilityAction(named: folded ? "Unfold" : "Fold", fold)
 
                 Button(action: fold) {
-                    Text(folded ? "▸" : "▾").foregroundStyle(theme.muted)
+                    Text(folded ? "▸" : "▾").foregroundStyle(labelInk(theme.muted))
                         .opacity(folded || hovered ? 1 : 0)
                         .frame(width: 28)
                         .modifier(RowTall(above: above, below: below))
@@ -64,10 +64,10 @@ struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
                     Spacer(minLength: 0)
                     if let note {
                         Text(note.words).font(ui(zach ? 10.5 : 9, bold: note.needsYou)).fixedSize()
-                            .foregroundStyle(note.needsYou ? theme.tabActive : theme.muted)
+                            .foregroundStyle(note.needsYou ? theme.tabActive : labelInk(theme.muted))
                     }
                     if !user.rightTitles { dot }
-                    Text("+").font(ui(12)).fixedSize().frame(height: 11).foregroundStyle(.secondary).opacity(hovered ? 1 : 0)
+                    Text("+").font(ui(12)).fixedSize().frame(height: 11).foregroundStyle(labelInk()).opacity(hovered ? 1 : 0)
                     if user.rightTitles { dot } // last, in the rows' dot column
                 }
                 .padding(.trailing, zach ? 12 : 10)
@@ -79,7 +79,7 @@ struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
             .fixedSize(horizontal: false, vertical: true)
             .background(
                 RoundedRectangle(cornerRadius: 4)
-                    .fill(selected ? Color.primary.opacity(theme.isDark ? 0.14 : 0.10) : .clear)
+                    .fill(selected ? Typography.shared.sidebarSelection(theme.isDark ? 0.14 : 0.10) : .clear)
                     .padding(.horizontal, 4).padding(.vertical, 1)
             )
             .overlay(alignment: .trailing, content: plus)
@@ -95,7 +95,7 @@ struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
                 if let note, note.needsYou || !folded { ZachDot(dot: note.needsYou ? .needsInput : note.words == "working" ? .working : .idle) } else { foldedDot() }
             }
         } else if let note, note.needsYou || !folded {
-            Circle().fill(note.needsYou ? AnyShapeStyle(theme.attentionColor) : note.words == "working" ? AnyShapeStyle(theme.accentColor) : theme.muted).frame(width: 6, height: 6)
+            Circle().fill(note.needsYou ? AnyShapeStyle(theme.attentionColor) : note.words == "working" ? AnyShapeStyle(theme.accentColor) : labelInk(theme.muted)).frame(width: 6, height: 6)
         } else {
             foldedDot()
         }
