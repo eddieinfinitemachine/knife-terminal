@@ -1365,6 +1365,7 @@ struct SettingsSyncSheet: View {
     @AppStorage(FolderIcons.key) private var folderIcons = FolderIcons.emoji
     @AppStorage(AppIconChoice.key) private var appIcon = AppIconChoice.standard
     @AppStorage(SessionTitles.key) private var titles = SessionTitles.right
+    @AppStorage(TerminalKeys.key) private var terminalKeys = TerminalKeys.always
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -1392,6 +1393,9 @@ struct SettingsSyncSheet: View {
                     }
                     Picker("Session Titles", selection: $titles) {
                         ForEach(SessionTitles.allCases, id: \.self) { Text($0.name) }
+                    }
+                    Picker("Terminal Keys", selection: $terminalKeys) {
+                        ForEach(TerminalKeys.allCases, id: \.self) { Text($0.name) }
                     }
                     Picker("App Icon", selection: $appIcon) {
                         ForEach(AppIconChoice.allCases, id: \.self) { Text($0.name) }

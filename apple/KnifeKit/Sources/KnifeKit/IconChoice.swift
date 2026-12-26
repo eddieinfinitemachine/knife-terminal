@@ -1,6 +1,6 @@
 import Foundation
 
-// ─── The looks that are a matter of taste: folder icons, the app's own icon, and the phone's session titles ───
+// ─── The looks that are a matter of taste: folder icons, the app's own icon, and the phone's session titles and terminal keys ───
 // Kept per device under `key`. Set in Typography (⌥⌘,) on the Mac and in Settings on the iPhone.
 
 /// How a folder's icon is drawn, on the Mac and on the phone.
@@ -18,6 +18,15 @@ public enum SessionTitles: String, CaseIterable, Sendable {
     case right, left
     public static let key = "sessionTitles"
     public var name: String { self == .right ? "Right" : "Left" }
+}
+
+/// The phone's row of terminal keys (Esc, Tab, arrows…): always above the message box, or behind a button there.
+public enum TerminalKeys: String, CaseIterable, Sendable {
+    case always, onTap
+    public static let key = "terminalKeys"
+    /// Whether the button last showed the row or hid it.
+    public static let openKey = "terminalKeysOpen"
+    public var name: String { self == .always ? "Always" : "On Tap" }
 }
 
 /// The app's icon. `standard` is the one it's built with.

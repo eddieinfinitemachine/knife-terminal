@@ -946,3 +946,10 @@ Joseph: "clicking + in a project should auto-create with my preferred model - th
 - [x] Settings › Appearance › Session Titles: Right (default) or Left, under the repo's name, with the age beside the dot
 - [x] Seen in the Simulator with sample data: both sides, light, dark, largest text, dormant sessions; KnifeKit tests pass
 - [ ] On a real iPhone
+
+# iPhone: terminal keys behind a button, as a setting (2026-12-26)
+
+- [x] Settings › Appearance › Terminal Keys: Always (default) or On Tap, a keyboard button beside the model that shows and hides the row, and remembers
+- [x] Hidden, the keys that answer a waiting session (1 2 3, Submit) still show
+- [x] Tapped through in the Simulator with sample data, portrait and landscape; KnifeKit tests pass
+- [ ] 1 2 3 on a waiting `job:` tab hardly ever show, hidden row or not: opening the session marks it seen, which clears `attention`

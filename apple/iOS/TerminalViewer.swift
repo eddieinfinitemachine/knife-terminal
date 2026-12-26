@@ -788,6 +788,8 @@ struct TerminalKeyStrip: View {
     let tab: MirroredTab
     let showJobPicks: Bool
     let multiSelect: Bool
+    /// The row is hidden: only the keys that answer a waiting session.
+    var answersOnly = false
     var altScreen: Bool = false
     var remotePagedUp: Bool = false
     let palette: KnifePalette
@@ -811,6 +813,7 @@ struct TerminalKeyStrip: View {
         if multiSelect {
             list.append(KeyDef(id: "submit", label: "Submit", a11y: "Submit selections", seq: ScreenPrompt.multiSelectSubmit, accent: true))
         }
+        if answersOnly { return list }
         let pageKeys = [
             KeyDef(id: "pgup", label: "PgUp", a11y: "Scroll terminal up one page", seq: "\u{1b}[5~", accent: altScreen),
             KeyDef(id: "pgdn", label: "PgDn", a11y: "Scroll terminal down one page", seq: "\u{1b}[6~", accent: altScreen),

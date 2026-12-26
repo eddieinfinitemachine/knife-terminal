@@ -40,6 +40,8 @@ private struct SessionDetailContent: View {
     @AppStorage("knife.mirrorSize") private var mirrorSize: Double = 13
     @AppStorage("knife.mirrorLayout") private var mirrorLayoutRaw: String = TerminalLayoutMode.readable.rawValue
     @AppStorage("chatZen") private var zen = false
+    @AppStorage(TerminalKeys.key) private var terminalKeys = TerminalKeys.always
+    @AppStorage(TerminalKeys.openKey) private var terminalKeysOpen = false
 
     private var mirrorLayout: TerminalLayoutMode {
         get { TerminalLayoutMode(rawValue: mirrorLayoutRaw) ?? .readable }
@@ -773,6 +775,9 @@ private struct SessionDetailContent: View {
         let isAltScreen = decodedScreen?.altScreen == true
         let model = msgs.last { $0.model != nil }?.model
         let safeTermHit = terminalMatchCount > 0 ? ((findHitIndex % terminalMatchCount) + terminalMatchCount) % terminalMatchCount : 0
+        let keysHidden = terminalKeys == .onTap && !terminalKeysOpen
+        let jobPicks = tab.title.hasPrefix("job:") && tab.attention
+        let multiSelect = prompt?.multiSelect == true
         let showJumpButton = !terminalNearBottom || (isAltScreen && remotePagedUp)
 
         return ZStack(alignment: .bottom) {
@@ -929,25 +934,28 @@ private struct SessionDetailContent: View {
                     .background(.bar)
                 }
 
-                TerminalKeyStrip(
-                    tab: tab,
-                    showJobPicks: tab.title.hasPrefix("job:") && tab.attention,
-                    multiSelect: prompt?.multiSelect == true,
-                    altScreen: isAltScreen,
-                    remotePagedUp: remotePagedUp,
-                    palette: palette
-                ) { seq in
-                    if seq == "\u{1b}[5~" {
-                        triggerRemotePage(.up, tab: tab, isAltScreen: isAltScreen)
-                    } else if seq == "\u{1b}[6~" {
-                        triggerRemotePage(.down, tab: tab, isAltScreen: isAltScreen)
-                    } else if seq == "\u{1b}[1;5F" {
-                        remotePagedUp = false
-                        remotePaging = .down
-                        store.send(seq, to: tab)
-                        terminalScrollToken += 1
-                    } else {
-                        store.send(seq, to: tab)
+                if !keysHidden || jobPicks || multiSelect {
+                    TerminalKeyStrip(
+                        tab: tab,
+                        showJobPicks: jobPicks,
+                        multiSelect: multiSelect,
+                        answersOnly: keysHidden,
+                        altScreen: isAltScreen,
+                        remotePagedUp: remotePagedUp,
+                        palette: palette
+                    ) { seq in
+                        if seq == "\u{1b}[5~" {
+                            triggerRemotePage(.up, tab: tab, isAltScreen: isAltScreen)
+                        } else if seq == "\u{1b}[6~" {
+                            triggerRemotePage(.down, tab: tab, isAltScreen: isAltScreen)
+                        } else if seq == "\u{1b}[1;5F" {
+                            remotePagedUp = false
+                            remotePaging = .down
+                            store.send(seq, to: tab)
+                            terminalScrollToken += 1
+                        } else {
+                            store.send(seq, to: tab)
+                        }
                     }
                 }
 
@@ -955,6 +963,7 @@ private struct SessionDetailContent: View {
                     tab: tab,
                     chat: false,
                     model: model,
+                    keysOpen: terminalKeys == .onTap ? $terminalKeysOpen : nil,
                     compose: uiState.compose,
                     palette: palette
                 ) { text in
@@ -1160,6 +1169,8 @@ private struct ComposerBar: View {
     let tab: MirroredTab
     let chat: Bool
     var model: String? = nil
+    /// Whether the terminal keys are shown; nil when there's no button for them.
+    var keysOpen: Binding<Bool>? = nil
     @Bindable var compose: Compose
     let palette: KnifePalette
     let onSent: (String) -> Void
@@ -1194,55 +1205,86 @@ private struct ComposerBar: View {
         }
     }
 
+    /// The model, and the button for the terminal keys when they're only shown on tap.
     @ViewBuilder
     private var modelRow: some View {
+        if model?.isEmpty == false || keysOpen != nil {
+            HStack(spacing: 8) {
+                modelPill
+                if let keysOpen { keysButton(keysOpen) }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        }
+    }
+
+    private func keysButton(_ open: Binding<Bool>) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            open.wrappedValue.toggle()
+        } label: {
+            Text(verbatim: "0") // as tall as the model beside it, at any text size
+                .font(mono(12, relativeTo: .caption))
+                .hidden()
+                .overlay {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 13, weight: .medium))
+                        .fixedSize()
+                }
+                .foregroundStyle(open.wrappedValue ? palette.accent : palette.inkSecondary)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(open.wrappedValue ? palette.accentFill : palette.surface))
+                .overlay(Capsule().stroke(open.wrappedValue ? palette.accent.opacity(0.4) : palette.hairline, lineWidth: 1))
+                .padding(8) // a finger's worth of target around it, taken back below
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(KnifePressButtonStyle())
+        .padding(-8)
+        .accessibilityLabel(open.wrappedValue ? "Hide terminal keys" : "Show terminal keys")
+        .accessibilityHint("Escape, Tab, Control C, arrows, Return, and page keys")
+    }
+
+    @ViewBuilder
+    private var modelPill: some View {
         let parts = (model ?? "").components(separatedBy: " · ")
         if let model, ChatTranscript.models.contains(where: parts[0].contains) {
-            HStack {
-                Menu {
-                    Section("Model") {
-                        ForEach(ChatTranscript.models, id: \.self) { name in
-                            modelPickButton(name, selected: parts[0].contains(name), command: "/model ")
-                        }
+            Menu {
+                Section("Model") {
+                    ForEach(ChatTranscript.models, id: \.self) { name in
+                        modelPickButton(name, selected: parts[0].contains(name), command: "/model ")
                     }
-                    Section("Reasoning Effort") {
-                        ForEach(ChatTranscript.efforts, id: \.self) { level in
-                            modelPickButton(level, selected: parts.count > 1 && parts[1] == level, command: "/effort ")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(model)
-                            .font(mono(12, relativeTo: .caption))
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(palette.inkSecondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(palette.surface))
-                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
                 }
-                .menuOrder(.fixed)
-                .accessibilityLabel("Model and effort: \(model)")
-                .accessibilityHint("Opens menu to switch model or reasoning effort")
-                Spacer(minLength: 0)
+                Section("Reasoning Effort") {
+                    ForEach(ChatTranscript.efforts, id: \.self) { level in
+                        modelPickButton(level, selected: parts.count > 1 && parts[1] == level, command: "/effort ")
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(model)
+                        .font(mono(12, relativeTo: .caption))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(palette.inkSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(palette.surface))
+                .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
+            .menuOrder(.fixed)
+            .accessibilityLabel("Model and effort: \(model)")
+            .accessibilityHint("Opens menu to switch model or reasoning effort")
         } else if let model, !model.isEmpty {
-            HStack {
-                Text(model)
-                    .font(mono(12, relativeTo: .caption))
-                    .foregroundStyle(palette.inkTertiary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(palette.surface))
-                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
+            Text(model)
+                .font(mono(12, relativeTo: .caption))
+                .foregroundStyle(palette.inkTertiary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(palette.surface))
+                .overlay(Capsule().stroke(palette.hairline, lineWidth: 1))
         }
     }
 
