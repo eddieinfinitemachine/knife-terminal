@@ -104,9 +104,7 @@ struct ChiefView: View {
     }
 
     private func openTab(_ id: Int) {
-        controller.showChief = false
-        controller.showBoard = false
-        UserDefaults.standard.set(false, forKey: "tasksView")
+        controller.showActiveTab()
         if controller.tabs.contains(where: { $0.id == id }) {
             controller.activate(id)
         } else if let thread = client.snapshot.threads.first(where: { $0.knifeTabId == id }) {

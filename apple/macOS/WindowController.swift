@@ -19,6 +19,15 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
         chiefProjectKey = projectKey
         showChief = true
     }
+
+    /// Leave Chief, the session board, and the tasks board so the active tab is shown.
+    func showActiveTab() {
+        if showBoard { showBoard = false }
+        if showChief { showChief = false }
+        if UserDefaults.standard.bool(forKey: "tasksView") {
+            UserDefaults.standard.set(false, forKey: "tasksView")
+        }
+    }
     var chatPanes = 0 // ChatPanes up (not their terminal fallback): a count, since tab switches overlap appear/disappear
     var chatShowing: Bool { chatPanes > 0 } // ⌘F/⌘G go to the chat's find bar
     /// The untouched shell a fresh window opens with; replaced by the first real tab.
@@ -118,7 +127,10 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.regroup(); self?.objectWillChange.send() }
         AppModel.shared.tabOpened(tab, in: self)
-        if activateIt { activate(tab.id) }
+        if activateIt {
+            showActiveTab()
+            activate(tab.id)
+        }
         return tab
     }
 

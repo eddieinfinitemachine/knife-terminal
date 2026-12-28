@@ -50,9 +50,7 @@ final class AppModel: ObservableObject {
     /// Bring a tab forward: its window to the front, the tab active.
     func reveal(_ tab: TabModel) {
         guard let wc = owner[tab.id] else { return }
-        wc.showBoard = false
-        wc.showChief = false
-        UserDefaults.standard.set(false, forKey: "tasksView")
+        wc.showActiveTab()
         wc.activate(tab.id)
         wc.window?.makeKeyAndOrderFront(nil)
     }
@@ -618,9 +616,6 @@ final class AppModel: ObservableObject {
                 activateIt: activate
             )
             if activate {
-                wc.showBoard = false
-                wc.showChief = false
-                UserDefaults.standard.set(false, forKey: "tasksView")
                 NSApp.activate(ignoringOtherApps: true)
                 wc.window?.makeKeyAndOrderFront(nil)
             }
