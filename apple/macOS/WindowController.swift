@@ -50,8 +50,18 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     }
 
     func regroup() {
-        let next = TabGroups.tiers(tabs.map(\.groupMember), frozen: tabFreeze)
+        let sort = TabGroups.sort
+        let pinned = sort == .manual ? tabSections.map(\.id) : []
+        let next = TabGroups.tiers(tabs.map(\.groupMember), sort: sort, pinned: pinned, frozen: tabFreeze)
         if next != tabTiers { tabTiers = next }
+    }
+
+    /// Re-sort immediately when the sort setting changes, even if the pointer is over the sidebar.
+    func applyTabGroupSort() {
+        let wasFrozen = tabFreeze != nil
+        tabFreeze = nil
+        regroup()
+        if wasFrozen { tabFreeze = TabGroupFreeze(tabTiers) }
     }
 
     /// The sidebar's hover: freeze what's on screen, or let it catch up.

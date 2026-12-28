@@ -188,6 +188,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.addItem(withTitle: "Forward", action: #selector(historyForward), keyEquivalent: "]").target = self
         view.addItem(.separator())
         // the sidebar's repo groups; no shortcut: the natural ones (⌥⌘←/→) are pane keys in other terminals
+        let sortGroups = NSMenu(title: "Sort Tab Groups")
+        for mode in TabGroupSort.allCases {
+            let item = sortGroups.addItem(withTitle: mode.label, action: #selector(setTabGroupSort(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+        }
+        view.addItem(withTitle: "Sort Tab Groups", action: nil, keyEquivalent: "").submenu = sortGroups
         view.addItem(withTitle: "Fold All Groups", action: #selector(foldAllGroups), keyEquivalent: "").target = self
         view.addItem(withTitle: "Unfold All Groups", action: #selector(unfoldAllGroups), keyEquivalent: "").target = self
         view.addItem(.separator())
@@ -316,6 +323,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func historyForward() { front?.stepHistory(1) }
     @objc private func foldAllGroups() { front?.foldAllTabGroups() }
     @objc private func unfoldAllGroups() { front?.unfoldAllTabGroups() }
+    @objc private func setTabGroupSort(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = TabGroupSort(rawValue: raw) else { return }
+        AppModel.shared.setTabGroupSort(mode)
+    }
     @objc private func setDefault() { DefaultTerminal.register() }
     @objc private func installHooks() { _ = HooksInstaller.install() }
 
@@ -336,6 +348,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         if item.action == #selector(setAppearance(_:)), let raw = item.representedObject as? String {
             item.state = AppModel.shared.theme.mode.rawValue == raw ? .on : .off
+        }
+        if item.action == #selector(setTabGroupSort(_:)), let raw = item.representedObject as? String {
+            item.state = TabGroups.sort.rawValue == raw ? .on : .off
         }
         if item.action == #selector(setChiefPhoneRole(_:)) {
             item.state = ChiefBridge.role.rawValue == item.representedObject as? String ? .on : .off

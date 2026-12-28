@@ -23,6 +23,7 @@ final class SettingsWindow {
 
 struct SettingsView: View {
     @AppStorage(NewTabs.key) private var raw = ""   // redraws on a change; read through NewTabs
+    @AppStorage(TabGroups.sortKey) private var sortRaw = ""   // redraws on a change; read through TabGroups
     @AppStorage("typePanel") private var typePanel = false
     @ObservedObject private var catalog = TeamModelCatalog.shared
 
@@ -41,6 +42,17 @@ struct SettingsView: View {
                 note("What a click on a project’s +, on “+ new tab” and ⌘T open. Right-click a + to use another agent or model for one tab.")
             }
             Section {
+                Picker("Sort tab groups", selection: Binding(
+                    get: { TabGroupSort(rawValue: sortRaw) ?? TabGroups.sort },
+                    set: { AppModel.shared.setTabGroupSort($0) })) {
+                    ForEach(TabGroupSort.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            } header: {
+                Text("Sidebar")
+            } footer: {
+                note("How repo groups are ordered under active and dormant. Tabs inside a group always stay in your manual order.")
+            }
+            Section {
                 ForEach(NewTabs.agents, id: \.self) { AgentModelRows(agent: $0) }
             } header: {
                 Text("Models")
@@ -57,6 +69,20 @@ struct SettingsView: View {
 
     private func note(_ s: String) -> some View {
         Text(s).font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Right-click "Sort Groups" submenu on tier and repo headers: its own view so @AppStorage
+/// redraws only the menu, not the sidebar.
+struct TabGroupSortMenu: View {
+    @AppStorage(TabGroups.sortKey) private var raw = ""
+
+    var body: some View {
+        Picker("Sort Groups", selection: Binding(
+            get: { TabGroupSort(rawValue: raw) ?? TabGroups.sort },
+            set: { AppModel.shared.setTabGroupSort($0) })) {
+            ForEach(TabGroupSort.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
     }
 }
 

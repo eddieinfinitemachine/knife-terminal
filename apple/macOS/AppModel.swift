@@ -41,6 +41,12 @@ final class AppModel: ObservableObject {
     /// The tab, in any window, that has this Claude session open (from its hooks).
     func tab(session id: String) -> TabModel? { tabById.values.first { $0.sessionId == id } }
 
+    /// Update how sidebar tab groups sort across every open window.
+    func setTabGroupSort(_ sort: TabGroupSort) {
+        TabGroups.sort = sort
+        for wc in windows { wc.applyTabGroupSort() }
+    }
+
     /// Bring a tab forward: its window to the front, the tab active.
     func reveal(_ tab: TabModel) {
         guard let wc = owner[tab.id] else { return }
@@ -1022,8 +1028,15 @@ final class AppModel: ObservableObject {
             // nothing to resume and would return as an empty "job: …" shell on every launch
             let own = wc.tabs.filter { $0.opts.guest == nil && !($0.opts.cwd == Manifest.dir + "/jobs" && $0.opts.restoreCmd == nil) }
             guard !own.isEmpty else { return nil }
+            // Keep the sidebar's displayed order so manual group order survives relaunch even
+            // after closing a group's first tab. Pure permutation: never drops a tab.
+            let pos = Dictionary(uniqueKeysWithValues: wc.sidebarOrder.enumerated().map { ($1.id, $0) })
+            let ordered = own.enumerated().sorted { a, b in
+                let pa = pos[a.element.id] ?? Int.max, pb = pos[b.element.id] ?? Int.max
+                return pa != pb ? pa < pb : a.offset < b.offset
+            }.map(\.element)
             let b = wc.window?.frame ?? .zero
-            let tabs = own.map { t in
+            let tabs = ordered.map { t in
                 // A tab whose folder was missing when it opened (volume not mounted, Dropbox not
                 // synced yet) is sitting in the home directory: keep the folder it belongs to,
                 // or the next save forgets the project for good.

@@ -130,14 +130,45 @@ struct TabGroupFreeze: Equatable {
     }
 }
 
+/// How repo groups are ordered under each tier (active / dormant) in the sidebar.
+/// Tabs inside a repo group always stay in manual order.
+enum TabGroupSort: String, CaseIterable {
+    case status   // needs input, then working, then most recent activity
+    case recent   // most recent activity, ignoring working / needs-input status
+    case name     // alphabetical by repo or folder name (shell last)
+    case manual   // keep current order; new groups append, never automatically resorted
+
+    var label: String {
+        switch self {
+        case .status: return "Status, then recent"
+        case .recent: return "Recent activity"
+        case .name:   return "Alphabetical"
+        case .manual: return "Don’t resort"
+        }
+    }
+}
+
 enum TabGroups {
-    /// active, then dormant (an empty one left out), each holding its repo groups: any tab needing
-    /// input first, then any working, then the rest; within each, the most recent activity first
-    /// (ties keep the manual order of their first tab). Under dormant only recency is left to
-    /// rank by, since a tab needing input or working is active.
-    /// Frozen: each tab stays where it was, and those groups keep their order; a group that only
-    /// appeared since (a new tab in a new repo) goes after them in its tier, ranked the live way.
-    static func tiers(_ members: [TabGroupMember], frozen: TabGroupFreeze? = nil) -> [TabTierSection] {
+    /// The UserDefaults key the group sort mode is saved under.
+    static let sortKey = "knife.tabGroupSort"
+
+    static var sort: TabGroupSort {
+        get { UserDefaults.standard.string(forKey: sortKey).flatMap(TabGroupSort.init) ?? .status }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: sortKey) }
+    }
+
+    /// active, then dormant (an empty one left out), each holding its repo groups ordered by `sort`:
+    /// - `.status`: needs input first, then working, then the rest; within each, most recent first.
+    /// - `.recent`: most recent activity first, regardless of urgency.
+    /// - `.name`: alphabetical by group name (shell last).
+    /// - `.manual`: keeps `pinned` order (so existing groups never jump when status/activity changes
+    ///   or a group's first tab closes), appending new groups in order opened.
+    /// Frozen (pointer over list): each tab stays where it was, and those groups keep their order;
+    /// a group that only appeared since (a new tab in a new repo) goes after them in its tier.
+    static func tiers(_ members: [TabGroupMember],
+                      sort: TabGroupSort = .status,
+                      pinned: [String] = [],
+                      frozen: TabGroupFreeze? = nil) -> [TabTierSection] {
         var byId: [String: TabSection] = [:]
         var latest: [String: Date] = [:]   // a group's most recent activity: the max over its tabs
         var firstSeen: [String] = []
@@ -154,14 +185,35 @@ enum TabGroups {
             }
             if let t = m.lastActivity { latest[id] = max(latest[id] ?? t, t) }
         }
-        let ranked = firstSeen.enumerated().sorted { a, b in
-            let ua = byId[a.element]!.urgency, ub = byId[b.element]!.urgency
-            if ua != ub { return ua < ub }
-            let ta = latest[a.element] ?? .distantPast, tb = latest[b.element] ?? .distantPast
-            if ta != tb { return ta > tb }
-            return a.offset < b.offset
-        }.map(\.element)
-        let held = frozen?.order.filter { byId[$0] != nil } ?? []
+        let ranked: [String]
+        switch sort {
+        case .status:
+            ranked = firstSeen.enumerated().sorted { a, b in
+                let ua = byId[a.element]!.urgency, ub = byId[b.element]!.urgency
+                if ua != ub { return ua < ub }
+                let ta = latest[a.element] ?? .distantPast, tb = latest[b.element] ?? .distantPast
+                if ta != tb { return ta > tb }
+                return a.offset < b.offset
+            }.map(\.element)
+        case .recent:
+            ranked = firstSeen.enumerated().sorted { a, b in
+                let ta = latest[a.element] ?? .distantPast, tb = latest[b.element] ?? .distantPast
+                if ta != tb { return ta > tb }
+                return a.offset < b.offset
+            }.map(\.element)
+        case .name:
+            ranked = firstSeen.sorted { a, b in
+                let ga = byId[a]!.group, gb = byId[b]!.group
+                if (ga == .shell) != (gb == .shell) { return gb == .shell }
+                let cmp = ga.name.localizedStandardCompare(gb.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return ga.key < gb.key
+            }
+        case .manual:
+            ranked = firstSeen
+        }
+        let anchor = frozen?.order ?? (sort == .manual ? pinned : [])
+        let held = anchor.filter { byId[$0] != nil }
         let heldSet = Set(held)
         let order = held + ranked.filter { !heldSet.contains($0) }
         return TabTier.allCases.compactMap { tier in

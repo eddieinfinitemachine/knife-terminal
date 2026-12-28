@@ -645,9 +645,11 @@ struct SidebarView: View, SidebarType {
         }
     }
 
-    /// A tier or repo header's right-click; the same two items are in the View menu.
+    /// A tier or repo header's right-click; the same items are in the View menu.
     @ViewBuilder
     private var foldAllMenu: some View {
+        TabGroupSortMenu()
+        Divider()
         Button("Fold All Groups") { controller.foldAllTabGroups() }
         Button("Unfold All Groups") { controller.unfoldAllTabGroups() }
     }

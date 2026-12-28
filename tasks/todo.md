@@ -955,6 +955,15 @@ Joseph: "clicking + in a project should auto-create with my preferred model - th
 - [ ] 1 2 3 on a waiting `job:` tab hardly ever show, hidden row or not: opening the session marks it seen, which clears `attention`
 
 
+# Sidebar tab group sort setting (2026-12-27)
+
+- [x] `TabGroupSort` in `TabGroups.swift`: `status` (Status, then recent — default), `recent` (Recent activity), `name` (Alphabetical, shell last), `manual` (Don’t resort — pins existing group order so closing a tab or status/activity changes never jump groups)
+- [x] Wire into `WindowController` (`regroup()`, `applyTabGroupSort()`), `AppModel` (`setTabGroupSort(_:)`, preserving displayed order in `saveSession`), `SettingsWindow` (`Sidebar` section), `ContentView` (tier/repo header right-click `Sort Groups`), and `AppDelegate` (`View › Sort Tab Groups`)
+- [x] Unit tests for `TabGroups.tiers` across all 4 modes, pinned stability, hover freeze, and UserDefaults persistence (19/19 pass); `KnifeKit` `swift test` (199/199 pass)
+- [x] `make mac` (`BUILD SUCCEEDED`), visually inspected Settings UI via `--qa new-tabs` (dark + light with `-knife.tabGroupSort manual`), installed signed `/Applications/Knife Terminal.app` (`codesign --verify --deep --strict` OK); not relaunched (session runs inside Knife)
+- [ ] Hands-on after relaunch: switch to `Don’t resort` (or `Alphabetical`) in Settings (`⌘,`), `View › Sort Tab Groups`, or right-click a group header and verify groups stay put as agents change status
+
+
 # Right-click for Claude opened agy (2026-12-28)
 
 - [x] Cause: with agy the default, a +'s right-click listed agy's own "Claude Opus 5.5" at the top level and Claude Code only in a submenu; it ran `agy --model claude-opus-5-5-high`. A project row's "new chat" also followed the default
