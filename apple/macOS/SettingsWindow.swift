@@ -38,7 +38,7 @@ struct SettingsView: View {
             } header: {
                 Text("New tabs")
             } footer: {
-                note("What a click on a project’s +, on “+ new tab” and ⌘T open. Right-click a + to use another model for one tab.")
+                note("What a click on a project’s +, on “+ new tab” and ⌘T open. Right-click a + to use another agent or model for one tab.")
             }
             Section {
                 ForEach(NewTabs.agents, id: \.self) { AgentModelRows(agent: $0) }

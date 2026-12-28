@@ -48,17 +48,19 @@ extension Agent {
     }
 }
 
-/// A "+"'s right-click: a new tab on any model, this once. The models of the agent a click starts come first,
-/// the other agents' in submenus. A view of its own so it's built with the menu, not on every render of the row.
+/// A "+"'s right-click: a new tab with any agent, on any model, this once. Every agent is one click at the top,
+/// the default first; their models are in submenus named for the agent, since agy has Claude models of its own and
+/// "Claude Opus" loose in the menu read as Claude Code. A view of its own so it's built with the menu, not on every render of the row.
 struct NewTabMenu: View {
     var nyc: (() -> Void)? = nil   // agy on the HQ mini, where there is one
     let start: (_ agent: Agent?, _ model: AgentModelFamily?, _ claudeAccount: String?) -> Void
 
     var body: some View {
         let first = NewTabs.agent ?? .claude
-        Section("New \(first.label) Tab") { models(first) }
+        let agents = [first] + NewTabs.agents.filter { $0 != first }
+        ForEach(agents, id: \.self) { a in Button("New \(a.label) Tab") { start(a, nil, nil) } }
         Divider()
-        ForEach(NewTabs.agents.filter { $0 != first }, id: \.self) { a in Menu(a.label) { models(a) } }
+        ForEach(agents, id: \.self) { a in Menu("\(a.label) Model") { models(a) } }
         if ClaudeAccounts.shared.hasMultiple {
             Menu("Claude Account") {
                 ForEach(ClaudeAccounts.shared.accounts) { acct in Button(acct.displayName) { start(.claude, nil, acct.id) } }
@@ -72,7 +74,9 @@ struct NewTabMenu: View {
 
     @ViewBuilder private func models(_ a: Agent) -> some View {
         Button("Default (\(NewTabs.label(a)))") { start(a, nil, nil) }
-        ForEach(TeamModelCatalog.shared.families(for: a)) { f in Button(f.label) { start(a, f, nil) } }
+        ForEach(TeamModelCatalog.shared.families(for: a)) { f in
+            Button(a == .agy && f.id.hasPrefix("claude") ? f.label + " (in agy)" : f.label) { start(a, f, nil) }
+        }
     }
 }
 

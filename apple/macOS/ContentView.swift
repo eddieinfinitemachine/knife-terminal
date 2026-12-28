@@ -347,7 +347,7 @@ struct SidebarView: View, SidebarType {
                     }
                     .buttonStyle(.plain)
                     .help(NewTabs.start == .ask ? "new tab: click to choose claude, agy, codex or a plain shell\nclaude ⌘T · agy ⌃⌘T · codex ⌃⇧⌘T · plain shell ⌥⌘T or shift-click"
-                          : "new \(NewTabs.start.rawValue) tab  ⌘T — right-click for another model\nagy ⌃⌘T · codex ⌃⇧⌘T · plain shell ⌥⌘T or shift-click · change it in Settings ⌘,")
+                          : "new \(NewTabs.start.rawValue) tab  ⌘T — right-click for another agent or model\nagy ⌃⌘T · codex ⌃⇧⌘T · plain shell ⌥⌘T or shift-click · change it in Settings ⌘,")
                     .contextMenu {
                         NewTabMenu(nyc: AgyNYC.available ? { controller.newAgyNYCTab() } : nil) { agent, model, account in
                             controller.newTab(agent, claudeAccount: account, model: model)
@@ -713,7 +713,7 @@ struct SidebarView: View, SidebarType {
             Color.clear.frame(width: inset + reach).frame(maxHeight: .infinity).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("new session in \(section.group.name): click " + (NewTabs.projectAsks ? "to choose claude, agy or codex" : "for \(NewTabs.start.rawValue), right-click for another model") + "\n⌥-click for agy")
+        .help("new session in \(section.group.name): click " + (NewTabs.projectAsks ? "to choose claude, agy or codex" : "for \(NewTabs.start.rawValue), right-click for another agent or model") + "\n⌥-click for agy")
         .contextMenu { groupSessionMenu(section) }
         .allowsHitTesting(hovered)
     }
@@ -1326,7 +1326,7 @@ private struct ProjectRow: View, SidebarType {
         .onTapGesture(perform: open)
         .onHover { hovering = $0 }
         .contextMenu {
-            ProjectChatsMenu(path: project.path, newChat: open, openChat: openChat)
+            ProjectChatsMenu(path: project.path, openChat: openChat)
             Divider()
             Button(starred ? "unstar" : "star", action: toggleStar)
             Button(flagged != nil ? "done reviewing" : "flag for review", action: toggleFlag)
@@ -1429,7 +1429,6 @@ private struct AgentMenuItems: View {
 /// so the folder listing and title reads happen then, not per row per render.
 private struct ProjectChatsMenu: View {
     let path: String
-    let newChat: () -> Void
     let openChat: (String) -> Void
 
     var body: some View {
@@ -1452,10 +1451,11 @@ private struct ProjectChatsMenu: View {
                 }))
             }
         }
-        Button("new chat", action: newChat)
+        // a click on the row starts the default agent; here each is named, so "new chat" can't turn out to be agy
+        Button("new claude chat") { openChat(Agent.claude.command) }
         if ClaudeAccounts.shared.hasMultiple {
             ForEach(ClaudeAccounts.shared.accounts) { acct in
-                Button("new chat (\(acct.displayName))") {
+                Button("new claude chat (\(acct.displayName))") {
                     openChat(ClaudeAccounts.shared.launchCommand(account: acct.id))
                 }
             }

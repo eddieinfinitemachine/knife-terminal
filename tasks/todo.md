@@ -953,3 +953,11 @@ Joseph: "clicking + in a project should auto-create with my preferred model - th
 - [x] Hidden, the keys that answer a waiting session (1 2 3, Submit) still show
 - [x] Tapped through in the Simulator with sample data, portrait and landscape; KnifeKit tests pass
 - [ ] 1 2 3 on a waiting `job:` tab hardly ever show, hidden row or not: opening the session marks it seen, which clears `attention`
+
+
+# Right-click for Claude opened agy (2026-12-28)
+
+- [x] Cause: with agy the default, a +'s right-click listed agy's own "Claude Opus 5.5" at the top level and Claude Code only in a submenu; it ran `agy --model claude-opus-5-5-high`. A project row's "new chat" also followed the default
+- [x] A +'s right-click starts each agent in one click, with models in submenus named for the agent (agy's Claude ones say "in agy"); a project row says "new claude chat" and always starts Claude Code
+- [x] `make mac` builds, menu rendered with agy and with ask as the default, KnifeKit tests pass
+- [ ] Installed, Knife relaunched, and right-clicked for real
