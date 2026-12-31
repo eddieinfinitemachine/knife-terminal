@@ -541,6 +541,7 @@ final class AppModel: ObservableObject {
                     "limited": tab.limited,
                     "focused": appActive && tab.id == activeId,
                 ]
+                if let key = tab.opts.watches { row["watches"] = key } // a project's watcher, not one of its sessions
                 if let cwd = tab.currentCwd ?? tab.opts.cwd { row["cwd"] = cwd } else { row["cwd"] = NSNull() }
                 if let sid = tab.sessionId { row["sessionId"] = sid } else { row["sessionId"] = NSNull() }
                 if let agy = tab.agyConversation { row["agyConversation"] = agy } else { row["agyConversation"] = NSNull() }
@@ -676,6 +677,7 @@ final class AppModel: ObservableObject {
     private func attention(id: Int, type: String, hook: [String: Any] = [:]) {
         defer { settleBackground(id) }
         let tab = tabById[id]
+        if type == "idle_prompt", tab?.opts.watches != nil { return } // a watcher between looks is waiting on the tabs, not on you
         tab?.needsYou = type == "permission_prompt" || type == "elicitation_dialog"
         tab?.lastActivity = Date()
         if type == "StopFailure" { tab?.limited = hook["error"] as? String == "rate_limit" }
@@ -747,6 +749,14 @@ final class AppModel: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingStop.removeValue(forKey: id)
+            if let tab = self.tabById[id], tab.opts.watches != nil { // a watcher ends a turn each time it has looked: quiet, unless it flags something
+                if tab.working { tab.working = false }
+                if tab.status != .idle { tab.status = .idle }
+                tab.moveWorkStatus(.interrupted)
+                self.tabStateChanged(tab)
+                self.settleBackground(id)
+                return
+            }
             if let tab = self.tabById[id] {
                 if tab.working { tab.working = false }
                 if tab.status != .ready { tab.status = .ready }
@@ -925,6 +935,7 @@ final class AppModel: ObservableObject {
     }
 
     func bellRang(in tab: TabModel) {
+        if tab.opts.watches != nil { return } // each look ends with one; what matters it flags
         markAttention(tab, fromBell: true)
         // with hooks on, claude rings the bell at the same moments the hooks chime — don't double up
         if !HooksInstaller.installed() { chime() }
@@ -978,7 +989,8 @@ final class AppModel: ObservableObject {
     struct SavedTab: Codable { var title: String?; var cwd: String?; var cmd: String?; var active: Bool?; var fixed: Bool?
         var lastActive: Double?    // epoch seconds; restores active vs dormant across relaunches
         var context: String?; var contextPinned: Bool?
-        var status: String? }      // WorkStatus's rawValue; absent in older files (idle)
+        var status: String?       // WorkStatus's rawValue; absent in older files (idle)
+        var watches: String? }    // TabOptions.watches
     struct SavedWindow: Codable { var bounds: Bounds?; var tabs: [SavedTab]
         struct Bounds: Codable { var x: Double; var y: Double; var width: Double; var height: Double } }
     struct SavedSession: Codable { var windows: [SavedWindow] }
@@ -1048,7 +1060,7 @@ final class AppModel: ObservableObject {
                          active: t.id == wc.activeId, fixed: t.titleIsFixed,
                          lastActive: t.lastActivity?.timeIntervalSince1970,
                          context: t.context, contextPinned: t.contextPinned ? true : nil,
-                         status: t.workStatus.rawValue)
+                         status: t.workStatus.rawValue, watches: t.opts.watches)
             }
             return SavedWindow(bounds: .init(x: b.origin.x, y: b.origin.y, width: b.width, height: b.height), tabs: tabs)
         }
@@ -1177,14 +1189,14 @@ final class AppModel: ObservableObject {
                 let isShellName = t.title?.range(of: "^shell \\d+$", options: .regularExpression) != nil
                 let fixed = t.fixed ?? (t.cmd != nil) // older files: only sidebar tabs had a cmd
                 let lastActivity = t.lastActive.map(Date.init(timeIntervalSince1970:))
-                let tab = wc.addTab(TabOptions(cwd: t.cwd, cmd: t.cmd,
+                let tab = wc.addTab(TabOptions(cwd: t.cwd, cmd: t.watches == nil ? t.cmd : Watcher.resumed(t.cmd, title: t.title),
                                                title: fixed ? t.title : nil,
                                                shownTitle: isShellName ? nil : t.title,
                                                context: t.context, contextPinned: t.contextPinned ?? false,
                                                restoreCmd: t.cmd,
                                                deferCmd: TabTier.defersRestore(cmd: t.cmd, lastActivity: lastActivity),
                                                lastActivity: lastActivity,
-                                               workStatus: WorkStatus(saved: t.status)),
+                                               workStatus: WorkStatus(saved: t.status), watches: t.watches),
                                     activateIt: false)
                 if t.active == true, activeTabId == nil { activeTabId = tab.id }
             }

@@ -261,6 +261,7 @@ struct SidebarView: View, SidebarType {
     @State private var tabNameText = ""
     @State private var tabContextText = ""
     @AppStorage(TabGroups.foldsKey) private var foldedTabGroupsRaw = ""   // TabSection ids and TabTier fold keys, one per line
+    @AppStorage(Watcher.key) private var nameWatches = false
     @State private var hoverTabGroup: String?   // the repo header (TabSection.id) under the pointer, for its "+"
     @State private var activeRepo: RepoKey?   // the active tab's, for its prompt section
     @State private var pointerInside = false
@@ -668,16 +669,21 @@ struct SidebarView: View, SidebarType {
         }
     }
 
-    /// The repo's row, one step in under its tier's header: a click opens its Chief, the chevron folds it.
+    /// The repo's row, one step in under its tier's header: a click opens its Chief, or its watcher when Settings
+    /// says so (a dormant repo has nothing to watch: it folds); the chevron folds it.
     private func groupHeader(_ section: TabSection, folded: Bool, indent: CGFloat, underTier: Bool, tabs: [TabModel]) -> some View {
         let user = theme.user, hovered = hoverTabGroup == section.id, hasChief = section.group != .shell
         let note = hasChief ? chief.notes[section.group.key] : nil
         let fold = { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
+        let watch = { Watcher.open(section.group, dir: root(of: section), in: controller) }
+        let open: (() -> Void)? = !hasChief ? nil
+            : !nameWatches ? { controller.openChief(projectKey: section.group.key) }
+            : section.tier == .active ? watch : nil
         return FolderRow(
             name: section.group.name, emoji: user.rightTitles && user.emoticons ? tabs.first?.emoji : nil,
             path: tabs.first?.opts.cwd,
             count: section.ids.count, folded: folded, hovered: hovered,
-            open: hasChief ? { controller.openChief(projectKey: section.group.key) } : nil,
+            open: open, watches: nameWatches,
             selected: hasChief && controller.showChief && controller.chiefProjectKey == section.group.key,
             note: note, indent: indent, underTier: underTier, fold: fold
         ) {
@@ -690,7 +696,7 @@ struct SidebarView: View, SidebarType {
         }
         .contextMenu {
             Button(folded ? "Unfold" : "Fold", action: fold)
-            if hasChief { Button("Open Chief") { controller.openChief(projectKey: section.group.key) } }
+            if let open { Button(nameWatches ? "Watch with Claude" : "Open Chief", action: open) }
             ProjectColorMenu(key: section.group.key, name: section.group.name)
             Divider()
             Menu("New Session") { groupSessionMenu(section) }
@@ -729,14 +735,18 @@ struct SidebarView: View, SidebarType {
     /// A group's "+" or right-click: a fresh claude, agy or codex (nil: a plain shell) at the root of the repo (or in the folder, for
     /// a group that isn't one). A repo group can span clones, so it's the root of its most recently used tab's.
     private func newSession(in section: TabSection, agent: Agent?, claudeAccount: String? = nil, model: AgentModelFamily? = nil) {
-        let recent = controller.tabs.filter { section.ids.contains($0.id) }
-            .max { ($0.lastActivity ?? .distantPast) < ($1.lastActivity ?? .distantPast) }
-        let dir = (recent?.currentCwd ?? recent?.opts.cwd).map { Repos.locate($0)?.root ?? $0 }
+        let dir = root(of: section)
         if let dir { Projects.touch(dir) }
         let cmd = agent?.launchCommand(claudeAccount: claudeAccount, model: model)
         let res = agent == .claude ? ClaudeAccounts.shared.restoreCommand(account: claudeAccount) : agent?.restoreCommand
         controller.addTab(TabOptions(cwd: dir, cmd: cmd, title: section.group.key == "shell" ? nil : section.group.name,
                                      restoreCmd: res, lastActivity: Date()))
+    }
+
+    private func root(of section: TabSection) -> String? {
+        let recent = controller.tabs.filter { section.ids.contains($0.id) }
+            .max { ($0.lastActivity ?? .distantPast) < ($1.lastActivity ?? .distantPast) }
+        return (recent?.currentCwd ?? recent?.opts.cwd).map { Repos.locate($0)?.root ?? $0 }
     }
 
     /// The group's project as the HQ mini has it; nil (no menu item) for a group outside ~/Code/active.

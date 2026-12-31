@@ -24,6 +24,7 @@ final class SettingsWindow {
 struct SettingsView: View {
     @AppStorage(NewTabs.key) private var raw = ""   // redraws on a change; read through NewTabs
     @AppStorage(TabGroups.sortKey) private var sortRaw = ""   // redraws on a change; read through TabGroups
+    @AppStorage(Watcher.key) private var nameWatches = false
     @AppStorage("typePanel") private var typePanel = false
     @ObservedObject private var catalog = TeamModelCatalog.shared
 
@@ -47,10 +48,14 @@ struct SettingsView: View {
                     set: { AppModel.shared.setTabGroupSort($0) })) {
                     ForEach(TabGroupSort.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                Picker("Click a project’s name to", selection: $nameWatches) {
+                    Text("Open its Chief").tag(false)
+                    Text("Watch it with Claude").tag(true)
+                }
             } header: {
                 Text("Sidebar")
             } footer: {
-                note("How repo groups are ordered under active and dormant. Tabs inside a group always stay in your manual order.")
+                note("How repo groups are ordered under active and dormant. Tabs inside a group always stay in your manual order. Watch it with Claude: a session that follows the project’s live tabs and tells you about conflicts and insights.")
             }
             Section {
                 ForEach(NewTabs.agents, id: \.self) { AgentModelRows(agent: $0) }

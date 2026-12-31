@@ -16,6 +16,7 @@ struct TabOptions {
     var workStatus = WorkStatus.idle // restored from the session file (WorkStatus(saved:))
     var guest: String?       // a session shared with us (collaborative mode): mirrored tab id, no local process
     var machine: String?     // set on a guest that is one of our own other Macs' sessions: which Mac runs it
+    var watches: String?     // a project's watcher (Watcher.swift): the TabGroupID.key of the project it watches
 }
 
 enum TabStatus {
@@ -248,8 +249,12 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     var currentCwd: String? {
         let pid = shellPid
         guard pid > 0 else { return lastReportedCwd }
-        return Self.cwdOf(pid: pid) ?? lastReportedCwd
+        let cwd = Self.cwdOf(pid: pid) ?? lastReportedCwd
+        // a shell just forked is still in the app's own folder, "/": read then, the tab would sit under "/" until the next timer
+        if cwd == "/", -opened.timeIntervalSinceNow < 5 { return opts.cwd ?? NSHomeDirectory() }
+        return cwd
     }
+    private let opened = Date()
 
     /// The kernel knows the shell's cwd; asking it costs microseconds, where
     /// spawning lsof costs ~100ms — and the board probes every tab every tick.

@@ -3,8 +3,8 @@ import KnifeKit
 
 // ─── A folder's row in the sidebar: its name, how many tabs, and what Chief has to say about it ───
 
-/// A click opens the folder's Chief; the chevron folds it (a group of plain shells has no Chief: there the
-/// whole row folds). Everything is always laid out, so nothing moves on hover or when Chief says something.
+/// A click opens the folder's Chief, or its watcher; the chevron folds it (where there is neither, as in a group
+/// of plain shells, the whole row folds). Everything is always laid out, so nothing moves on hover or when Chief says something.
 /// `plus` is the hover target of the "+" at its end, which the sidebar owns.
 struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
     let name: String
@@ -13,8 +13,10 @@ struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
     let count: Int
     let folded: Bool
     let hovered: Bool
-    /// nil: no Chief here.
+    /// nil: a click folds.
     let open: (() -> Void)?
+    /// `open` is its watcher, not its Chief.
+    var watches = false
     let selected: Bool
     let note: ChiefFolderNote?
     let indent: CGFloat
@@ -45,8 +47,8 @@ struct FolderRow<Dot: View, Plus: View>: View, SidebarType {
                 }
                 .buttonStyle(.plain)
                 .layoutPriority(1) // the name has what the words at the end leave, and shortens before they do
-                .help(open == nil ? (folded ? "Show these tabs" : "Hide these tabs") : "Open Chief for \(name): give it a job here, or see what it is doing")
-                .accessibilityLabel(open == nil ? name : "\(name), open Chief")
+                .help(open == nil ? (folded ? "Show these tabs" : "Hide these tabs") : watches ? "A Claude that watches the live tabs in \(name) and tells you about conflicts and insights" : "Open Chief for \(name): give it a job here, or see what it is doing")
+                .accessibilityLabel(open == nil ? name : "\(name), \(watches ? "watch with Claude" : "open Chief")")
                 .accessibilityValue([note?.words, folded ? "folded" : nil].compactMap { $0 }.joined(separator: ", "))
                 .accessibilityAction(named: folded ? "Unfold" : "Fold", fold)
 

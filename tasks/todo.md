@@ -970,3 +970,16 @@ Joseph: "clicking + in a project should auto-create with my preferred model - th
 - [x] A +'s right-click starts each agent in one click, with models in submenus named for the agent (agy's Claude ones say "in agy"); a project row says "new claude chat" and always starts Claude Code
 - [x] `make mac` builds, menu rendered with agy and with ask as the default, KnifeKit tests pass
 - [ ] Installed, Knife relaunched, and right-clicked for real
+
+
+# A project's name starts a Claude that watches its tabs (2026-12-31)
+
+Joseph: "remove the whole chief page when i click on a project name", then "instead i want it to automatically spawn a claude session that watches all the live tabs within and shares insights/conflicts".
+
+- [x] Settings › Sidebar › "Click a project’s name to": Open its Chief (default) or Watch it with Claude (`knife.projectNameWatches`; on for Joseph's Mac)
+- [x] `Watcher.swift`: one watcher per project; a click shows it, restarts it if its Claude was quit, and it comes back watching after a relaunch. A dormant project folds instead
+- [x] `Resources/knife-watch.py`: look / wait / flag. Sleeps with no tokens until a turn ends, a new request, a tab opens or closes (batched 2 min), or two tabs touch one file (at once)
+- [x] A watcher's own turns don't chime, glow or push; only `flag` and permission prompts do
+- [x] A tab just opened no longer sits under "/" until the next timer (`TabModel.currentCwd`)
+- [x] `python3 apple/knife-watch-check.py`; and end to end in a separate Knife with real Claude tabs
+- [ ] Hands-on after a push and relaunch
