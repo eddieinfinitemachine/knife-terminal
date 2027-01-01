@@ -446,7 +446,7 @@ final class AppModel: ObservableObject {
             guard let id = parts.first.flatMap({ Int($0) }), parts.count == 2 else { return nil }
             if let tab = tabById[id] { tab.working = false; markAttention(tab, fromBell: false) }
             chime()
-            sync?.publishAlert(tabTitle: tabById[id]?.title ?? "job", message: String(parts[1]), tabId: id)
+            sync?.publishAlert(tabTitle: tabById[id]?.alertTitle ?? "job", message: String(parts[1]), tabId: id)
             return nil
         }
         // "status <tab> <json>" → Claude Code's status line payload (~/.claude/statusline.sh), for the usage panel
@@ -968,7 +968,7 @@ final class AppModel: ObservableObject {
         guard let tab = tabById[id] else { return }
         let gist = Self.gist(detail)
         let msg = gist.isEmpty ? (type == "Stop" ? "ready for input" : "needs attention") : gist
-        sync?.publishAlert(tabTitle: tab.title, message: "\(tab.title) — \(msg)", tabId: id)
+        sync?.publishAlert(tabTitle: tab.alertTitle, message: "\(tab.alertTitle) — \(msg)", tabId: id)
     }
 
     /// What a reply comes down to: its last paragraph on one line, cut to 200 characters.
@@ -1189,9 +1189,10 @@ final class AppModel: ObservableObject {
                 let isShellName = t.title?.range(of: "^shell \\d+$", options: .regularExpression) != nil
                 let fixed = t.fixed ?? (t.cmd != nil) // older files: only sidebar tabs had a cmd
                 let lastActivity = t.lastActive.map(Date.init(timeIntervalSince1970:))
-                let tab = wc.addTab(TabOptions(cwd: t.cwd, cmd: t.watches == nil ? t.cmd : Watcher.resumed(t.cmd, title: t.title),
-                                               title: fixed ? t.title : nil,
-                                               shownTitle: isShellName ? nil : t.title,
+                let title = t.watches == nil ? t.title : Watcher.title(saved: t.title)
+                let tab = wc.addTab(TabOptions(cwd: t.cwd, cmd: t.watches == nil ? t.cmd : Watcher.resumed(t.cmd, project: TabGroupID.of(cwd: t.cwd).name),
+                                               title: fixed ? title : nil,
+                                               shownTitle: isShellName ? nil : title,
                                                context: t.context, contextPinned: t.contextPinned ?? false,
                                                restoreCmd: t.cmd,
                                                deferCmd: TabTier.defersRestore(cmd: t.cmd, lastActivity: lastActivity),

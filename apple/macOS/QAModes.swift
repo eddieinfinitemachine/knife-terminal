@@ -199,10 +199,11 @@ enum QAModes {
             (tab(5, "scratch", .idle), false, false),
             (tab(6, "marketing-site", .review), true, false),
             (tab(7, "data-pipeline", .done, ago: 3 * 24 * 60), false, true),
+            (TabModel(id: 990_009, opts: TabOptions(cwd: NSHomeDirectory(), title: Watcher.name, lastActivity: now, watches: "qa")), false, false),
             (tab(8, "infrastructure-terraform-modules-shared-load-balancer-health-checks", .needs), false, false),
         ]
         for (t, _, _) in rows where t.opts.cmd != nil { print("qa rows: a fixture runs a command"); return 1 }
-        rows[0].0.attention = true; rows[7].0.attention = true   // the dots match the words
+        rows[0].0.attention = true; rows[8].0.attention = true   // the dots match the words
         rows[2].0.working = true
         rows[1].0.status = .ready; rows[5].0.status = .ready
         let content = VStack(spacing: 0) {
@@ -239,7 +240,9 @@ enum QAModes {
         }
         let tabs = [tab(1, "email-tool"), tab(2, "whop-pos"), tab(3, "rocket-site"), tab(4, "robot")]
         let second = tab(5, "email-tool") // a second tab in the first one's project
-        defer { for t in tabs + [second] { t.terminate() } }
+        let watcher = TabModel(id: 990_106, opts: TabOptions(cwd: "/tmp/knife-qa/email-tool", title: Watcher.name, // its watcher, opened last
+                                                             context: "Knife watcher for email-tool", lastActivity: Date(), watches: "dir:/tmp/knife-qa/email-tool"))
+        defer { for t in tabs + [second, watcher] { t.terminate() } }
         second.context = "draft the reply"
         tabs[0].status = .needsInput; tabs[1].working = true; tabs[2].context = "fix the footer"
         var p = Typography.Prefs()
@@ -265,8 +268,8 @@ enum QAModes {
         let controller = KnifeWindowController(bounds: NSRect(x: 0, y: 0, width: 400, height: 300))
         if args.contains("--projects") { // the fixture tabs in the sidebar itself, two of their projects colored
             RunLoop.current.run(until: Date().addingTimeInterval(0.5)) // the shells reach their folders
-            for t in tabs + [second] { t.refreshRepoGroup() }
-            controller.tabs = [tabs[0], second, tabs[1], tabs[2]]
+            for t in tabs + [second, watcher] { t.refreshRepoGroup() }
+            controller.tabs = [tabs[0], second, tabs[1], tabs[2], watcher]
             controller.activeId = tabs[0].id
             type.setTint("Blue", for: tabs[0].repoGroup.key, in: \.projectTints)
             type.setTint("#D9480F", for: tabs[1].repoGroup.key, in: \.projectTints)

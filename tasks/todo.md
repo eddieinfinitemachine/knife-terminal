@@ -983,3 +983,15 @@ Joseph: "remove the whole chief page when i click on a project name", then "inst
 - [x] A tab just opened no longer sits under "/" until the next timer (`TabModel.currentCwd`)
 - [x] `python3 apple/knife-watch-check.py`; and end to end in a separate Knife with real Claude tabs
 - [ ] Hands-on after a push and relaunch
+
+
+# The watcher is the first row of its project (2027-01-01)
+
+Joseph: "make the watcher tab always pinned to top of project with name Watcher and distinct icon".
+
+- [x] First in its project's group whatever the sort, a drag, or the order opened; stays under active while any other tab of the project is (`TabGroups.tiers`)
+- [x] Named "Watcher", with no terminal title after it; a saved "<project> · watcher" becomes "Watcher" at relaunch, a name the user gave it stays
+- [x] An eye (`eye.fill`) instead of the folder's icon, with emoji or symbols, and in the zach rows
+- [x] Alerts say "<project> · Watcher"; a fresh start after a relaunch takes the project from the folder, not the title
+- [x] Grouping rules 12/12 (swiftc against the real TabGroups.swift), KnifeKit tests, knife-watch-check, `make mac`, `--qa type --projects` and `--qa rows`
+- [ ] Hands-on after a push and relaunch

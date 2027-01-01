@@ -91,9 +91,10 @@ struct TabGroupMember {
     let urgency: TabUrgency
     let lastActivity: Date?
     let tier: TabTier
+    var watcher = false   // the project's watcher (Watcher.swift): first in its group, and listed where the project is
 }
 
-/// One repo group as drawn under its tier: its tabs in manual order, and the most urgent status
+/// One repo group as drawn under its tier: its tabs in manual order (its watcher first), and the most urgent status
 /// among them. A repo can have one under active and another under dormant.
 struct TabSection: Equatable {
     let tier: TabTier
@@ -163,6 +164,8 @@ enum TabGroups {
     /// - `.name`: alphabetical by group name (shell last).
     /// - `.manual`: keeps `pinned` order (so existing groups never jump when status/activity changes
     ///   or a group's first tab closes), appending new groups in order opened.
+    /// A project's watcher is always its group's first row, and under active while any other tab of the project is:
+    /// quiet for a day is what it does when nothing happens.
     /// Frozen (pointer over list): each tab stays where it was, and those groups keep their order;
     /// a group that only appeared since (a new tab in a new repo) goes after them in its tier.
     static func tiers(_ members: [TabGroupMember],
@@ -172,11 +175,13 @@ enum TabGroups {
         var byId: [String: TabSection] = [:]
         var latest: [String: Date] = [:]   // a group's most recent activity: the max over its tabs
         var firstSeen: [String] = []
+        let live = Set(members.filter { !$0.watcher && $0.tier == .active }.map(\.group))
         for m in members {
-            let place = frozen?.membership[m.id] ?? TabGroupFreeze.Place(tier: m.tier, group: m.group)
+            let tier = m.watcher && live.contains(m.group) ? .active : m.tier
+            let place = frozen?.membership[m.id] ?? TabGroupFreeze.Place(tier: tier, group: m.group)
             let id = TabSection(tier: place.tier, group: place.group, ids: [], urgency: .none).id
             if var s = byId[id] {
-                s.ids.append(m.id)
+                s.ids.insert(m.id, at: m.watcher ? 0 : s.ids.count)
                 s.urgency = min(s.urgency, m.urgency)
                 byId[id] = s
             } else {

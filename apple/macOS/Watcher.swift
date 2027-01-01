@@ -27,18 +27,24 @@ enum Watcher {
         " --allowedTools " + ["Bash(\(tool):*)", "Read(/\(Instance.claudeDir)/projects/**)"].map(shellQuote).joined(separator: " ")
     }
 
-    private static let suffix = " · watcher"
+    /// Its row: this name and this icon, first under its project (TabGroups.tiers).
+    static let name = "Watcher"
+    static let symbol = "eye.fill"
+
+    /// A saved watcher's name. Until 2027-01-01 it was "<project> · watcher"; one the user gave it stays.
+    static func title(saved: String?) -> String {
+        guard let saved, !saved.hasSuffix(" · watcher") else { return name }
+        return saved
+    }
 
     private static func fresh(_ project: String) -> String {
         ClaudeAccounts.shared.launchCommand() + " \"$(\(shellQuote(tool)) brief \(shellQuote(project)))\"" + allowed
     }
 
     /// The line that brings a saved watcher back: its own conversation, told to look again, since what it was waiting on ended with the app.
-    static func resumed(_ cmd: String?, title: String?) -> String {
+    static func resumed(_ cmd: String?, project: String) -> String {
         link()
-        guard let cmd, TabTier.resumedSession(in: cmd) != nil else {
-            return fresh((title ?? "this project").replacingOccurrences(of: suffix, with: ""))
-        }
+        guard let cmd, TabTier.resumedSession(in: cmd) != nil else { return fresh(project) }
         return cmd + " " + shellQuote("Knife Terminal was relaunched. Look again, tell me only what changed, and keep watching.") + allowed
     }
 
@@ -52,7 +58,7 @@ enum Watcher {
             if quit { tab.lastActivity = Date(); tab.view.send(txt: fresh(group.name) + "\r") }
             return
         }
-        controller.addTab(TabOptions(cwd: dir, cmd: fresh(group.name), title: group.name + suffix,
+        controller.addTab(TabOptions(cwd: dir, cmd: fresh(group.name), title: name,
                                      restoreCmd: ClaudeAccounts.shared.launchCommand(), lastActivity: Date(), watches: group.key))
     }
 }

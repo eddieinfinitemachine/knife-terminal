@@ -40,6 +40,9 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     var contextPinned = false    // the user wrote the context: terminal titles no longer replace it
     var titleIsFixed: Bool { opts.title != nil || renamed }
     var displayTitle: String { context.map { "\(title) | \($0)" } ?? title }
+    var isWatcher: Bool { opts.watches != nil }
+    /// What an alert calls it: away from the sidebar "Watcher" doesn't say whose.
+    var alertTitle: String { isWatcher ? "\(repoGroup.name) · \(title)" : title }
     @Published var working = false {
         didSet {
             guard working != oldValue else { return }
@@ -109,7 +112,8 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         let urgency = TabUrgency.of(attention: attention, needsInput: status == .needsInput,
                                     working: working || status == .working)
         return TabGroupMember(id: id, group: repoGroup, urgency: urgency, lastActivity: lastActivity,
-                              tier: .of(urgency: urgency, ready: status == .ready, lastActivity: lastActivity))
+                              tier: .of(urgency: urgency, ready: status == .ready, lastActivity: lastActivity),
+                              watcher: isWatcher)
     }
     /// Looked at: "waiting for you" goes — on the Mac running it too, when this mirrors a session there.
     func seen() { if attention { attention = false }; Collab.shared.seen(self) }

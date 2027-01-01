@@ -2071,7 +2071,7 @@ struct TabRow: View, SidebarType {
         HStack(spacing: 6) {
             PulseDot(color: tab.attention ? signalOrange : (tab.working ? accent : .clear), size: 6, pulsing: isPulsing)
             if theme.user.emoticons {
-                FolderSymbol(emoji: tab.emoji, path: tab.opts.cwd, name: tab.title)
+                FolderSymbol(emoji: tab.emoji, path: tab.opts.cwd, name: tab.title, own: tab.isWatcher ? Watcher.symbol : nil)
             }
             label.font(ui(11, bold: active)).lineLimit(1).truncationMode(.tail)
                 .foregroundStyle(active ? theme.tabActive : labelInk(theme.tabInactive))
@@ -2107,7 +2107,8 @@ struct TabRow: View, SidebarType {
     private var label: Text {
         let (name, context) = groupName.map { TabGroups.label(title: tab.title, context: tab.context, groupName: $0) }
             ?? (tab.title, tab.context)
-        guard let c = context else { return Text(name) }
+        // a watcher is always on the same thing: its terminal title would only say "watcher" again
+        guard let c = context, !tab.isWatcher || tab.contextPinned else { return Text(name) }
         return Text(name) + Text(" | " + c).font(ui(11))
             .foregroundColor(active ? Typography.shared.sidebarSecondary : Typography.shared.sidebarTertiary)
     }

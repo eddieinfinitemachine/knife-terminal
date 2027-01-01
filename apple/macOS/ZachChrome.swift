@@ -262,6 +262,11 @@ struct ZachTabRow: View, SidebarType {
                 Text(tab.opts.machine ?? "shared").font(mono(9)).foregroundStyle(ink ? paper : labelInk())
             }
             Spacer(minLength: 0)
+            if tab.isWatcher {
+                Image(systemName: Watcher.symbol).font(ui(small))
+                    .foregroundStyle(ink ? paper : active ? theme.tabActive : labelInk(theme.tabInactive))
+                    .accessibilityHidden(true)
+            }
             Text(name)
                 .font(ui(user.chromeSizes ? 13 : 11, bold: active && !user.chromeSizes))
                 .lineLimit(1).truncationMode(.tail)

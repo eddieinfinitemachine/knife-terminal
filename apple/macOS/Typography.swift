@@ -279,13 +279,14 @@ struct FolderSymbol: View {
     var size: CGFloat = 12
     var name: String? = nil     // what the color panel's title calls it
     var emojiWidth: CGFloat? = nil  // a column for the emoji, at scale 1
+    var own: String? = nil      // an SF Symbol of the row's own instead of its folder's, whichever icons are on
     @ObservedObject private var type = Typography.shared
     @Environment(\.inSidebar) private var inSidebar
     @AppStorage(FolderIcons.key) private var icons = FolderIcons.emoji
 
     var body: some View {
         let scale = inSidebar ? type.sidebarScale : 1
-        switch icons {
+        switch own == nil ? icons : .symbols {
         case .emoji: Text(emoji).font(.system(size: size * scale)).frame(width: emojiWidth.map { $0 * scale })
         case .symbols: symbol(size * scale)
         }
@@ -293,7 +294,7 @@ struct FolderSymbol: View {
 
     private func symbol(_ size: CGFloat) -> some View {
         let key = Typography.iconKey(path)
-        return Image(systemName: Emoji.symbol(for: emoji))
+        return Image(systemName: own ?? Emoji.symbol(for: emoji))
             .font(.system(size: size))
             .foregroundStyle(type.tint(key).map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary))
             .frame(width: size * 1.5) // one width for every symbol, so names line up
