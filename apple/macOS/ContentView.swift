@@ -133,6 +133,9 @@ struct ContentView: View {
         .sheet(item: $controller.projectSheet) { sheet in
             ProjectSheetView(sheet: sheet, close: { controller.projectSheet = nil })
         }
+        .sheet(isPresented: $controller.organizing) {
+            OrganizeTabsSheet(controller: controller, close: { controller.organizing = false })
+        }
     }
 
     private var bg: Color { Color(nsColor: theme.nsColor(theme.current.background)) }
@@ -262,6 +265,10 @@ struct SidebarView: View, SidebarType {
     @State private var tabContextText = ""
     @AppStorage(TabGroups.foldsKey) private var foldedTabGroupsRaw = ""   // TabSection ids and TabTier fold keys, one per line
     @AppStorage(Watcher.key) private var nameWatches = false
+    @State private var dropGroup: String?       // the TabSection.id a dragged tab would land in if let go now
+    @State private var tabFolderNaming: TabFolderNaming?
+    @State private var tabFolderText = ""
+    @State private var closingFolder: TabFolder?
     @State private var hoverTabGroup: String?   // the repo header (TabSection.id) under the pointer, for its "+"
     @State private var activeRepo: RepoKey?   // the active tab's, for its prompt section
     @State private var pointerInside = false
@@ -278,9 +285,9 @@ struct SidebarView: View, SidebarType {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    // Tabs as active / dormant, repo groups under each (see TabGroups): under
-                    // active, groups with a tab needing input first, then working, then the
-                    // rest, most recent first; manual order kept within a group. Header clicks
+                    // Your folders, then the other tabs as active / dormant, repo groups under each
+                    // (see TabGroups): under active, groups with a tab that needs you first, then done,
+                    // then working, then the rest, most recent first; manual order kept within a group. Header clicks
                     // fold. While nothing is active the tier header isn't drawn, so a window of
                     // plain shells reads as a plain list of repo groups.
                     VStack(alignment: .leading, spacing: 1) {
@@ -307,12 +314,20 @@ struct SidebarView: View, SidebarType {
                                                     underTier: tierHeaders && section.id == tier.repos.first?.id,
                                                     tabs: section.ids.compactMap { byId[$0] })
                                         if !shut {
-                                            ForEach(section.ids.compactMap { byId[$0] }) { tab in
-                                                tabRow(tab, groupName: section.group.name, indent: indent, dormant: tier.tier == .dormant)
+                                            let quiet = section.quiet, showQuiet = folded.contains(section.quietKey)
+                                            ForEach(section.ids.filter { !quiet.contains($0) }.compactMap { byId[$0] }) { tab in
+                                                tabRow(tab, in: section, indent: indent, dormant: tier.tier == .dormant)
+                                            }
+                                            if !quiet.isEmpty {
+                                                let old = section.ids.filter(quiet.contains).compactMap { byId[$0] }
+                                                quietLine(section, shown: showQuiet, tabs: old, indent: indent)
+                                                if showQuiet { ForEach(old) { tab in tabRow(tab, in: section, indent: indent, dormant: true) } }
                                             }
                                         }
                                     }
                                     .background(Typography.shared.projectWash(section.group.key))
+                                    // where a dragged tab would land: drawn over the group, so nothing reflows mid-drag
+                                    .background(dropGroup == section.id ? theme.accentColor.opacity(0.15) : Color.clear)
                                 }
                             }
                         }
@@ -436,7 +451,7 @@ struct SidebarView: View, SidebarType {
                             Text("open sessions").font(ui(9)).foregroundStyle(detailInk())
                                 .padding(.horizontal, 10).padding(.top, 4)
                             ForEach(matchedTabs) { tab in
-                                tabRow(tab, groupName: "", indent: 0, dormant: false)
+                                tabRow(tab, in: nil, indent: 0, dormant: false)
                                     .background(Typography.shared.projectWash(tab.repoGroup.key))
                             }
                         }
@@ -491,6 +506,21 @@ struct SidebarView: View, SidebarType {
             Button("cancel", role: .cancel) { naming = nil }
         } message: {
             Text("a folder in the sidebar only — nothing on disk changes")
+        }
+        .alert(tabFolderNaming?.title ?? "", isPresented: Binding(
+            get: { tabFolderNaming != nil }, set: { if !$0 { tabFolderNaming = nil } })) {
+            TextField("name", text: $tabFolderText)
+            Button("save") { commitTabFolderName() }
+            Button("cancel", role: .cancel) { tabFolderNaming = nil }
+        } message: {
+            Text("a folder of tabs in the sidebar only — nothing on disk changes")
+        }
+        .alert("close every tab in “\(closingFolder?.name ?? "")”?", isPresented: Binding(
+            get: { closingFolder != nil }, set: { if !$0 { closingFolder = nil } }), presenting: closingFolder) { f in
+            Button("close tabs", role: .destructive) { controller.closeFolder(f.id) }
+            Button("cancel", role: .cancel) {}
+        } message: { f in
+            Text(closingNote(f))
         }
         // A hover exit never arrives if you leave the app with the pointer parked on
         // the tabs; don't leave the list frozen until the mouse moves again.
@@ -556,7 +586,10 @@ struct SidebarView: View, SidebarType {
         return list.filter { $0.name.lowercased().contains(q) || $0.path.lowercased().contains(q) }
     }
 
-    private func tabRow(_ tab: TabModel, groupName: String, indent: CGFloat, dormant: Bool) -> some View {
+    /// `section`: the group it's drawn in, nil in search results. In a folder the label still leaves out the
+    /// project's own name, as it does under the project's header; the tooltip has it.
+    private func tabRow(_ tab: TabModel, in section: TabSection?, indent: CGFloat, dormant: Bool) -> some View {
+        let groupName = section == nil ? "" : section?.tier == .filed ? tab.repoGroup.name : section?.group.name ?? ""
         let activateTab = {
             controller.activate(tab.id)
             if tasksView { tasksView = false }
@@ -576,7 +609,7 @@ struct SidebarView: View, SidebarType {
                        rename: { startTabRename(tab) })
             }
         }
-            .opacity(drag == .tab(tab.id) ? 0.4 : 1.0)
+            .opacity(drag == .tab(tab.id) ? 0.4 : section?.quiet.contains(tab.id) == true ? 0.6 : 1.0)
             .onDrag {
                 let id = tab.id
                 // Deferred: writing state inside onDrag re-renders the row while
@@ -586,9 +619,10 @@ struct SidebarView: View, SidebarType {
             }
             .onDrop(of: [.text], delegate: TabReorderDrop(
                 targetId: tab.id, drag: $drag, controller: controller,
-                sameGroup: sameShownGroup, end: endDrag))
+                sameGroup: sameShownGroup, over: { on in hoverDrop(section, on) }, end: { dropTab(on: section) }))
             .contextMenu {
                 Button("Rename…") { startTabRename(tab) } // this row's tab, as a double-click does
+                if !tab.isWatcher { folderMenu(tab) }
                 MarkDoneItem(tab: tab)
                 ProjectColorMenu(key: tab.repoGroup.key, name: tab.repoGroup.name)
                 if theme.user.emoticons { IconColorMenu(path: tab.opts.cwd, name: tab.title) }
@@ -604,15 +638,85 @@ struct SidebarView: View, SidebarType {
     }
 
     /// Whether two tabs are drawn in the same repo group under the same tier (frozen while the
-    /// pointer is over the tab list, live otherwise). Drags compare this, so they match what's on screen.
+    /// pointer is over the tab list, live otherwise), or in the same part of a folder. Drags compare
+    /// this, so they match what's on screen.
     private func sameShownGroup(_ a: Int, _ b: Int) -> Bool {
-        controller.tabSections.contains { $0.ids.contains(a) && $0.ids.contains(b) }
+        controller.tabSections.contains { $0.ids.contains(a) && $0.ids.contains(b) && $0.quiet.contains(a) == $0.quiet.contains(b) }
+    }
+
+    // ─── Folders of tabs ───
+
+    @ViewBuilder
+    private func folderMenu(_ tab: TabModel) -> some View {
+        let here = TabFolders.list[tab.opts.folder]?.id
+        Menu("Move to Folder") {
+            ForEach(TabFolders.list.folders.filter { $0.id != here }, id: \.id) { f in
+                Button(f.name) { controller.file([tab.id], into: f.id) }
+            }
+            if TabFolders.list.folders.contains(where: { $0.id != here }) { Divider() }
+            Button("New Folder…") { tabFolderText = ""; tabFolderNaming = .new(tab.id) }
+        }
+        if here != nil { Button("Take Out of Folder") { controller.file([tab.id], into: nil) } }
+    }
+
+    private func commitTabFolderName() {
+        switch tabFolderNaming {
+        case .new(let id): controller.file([id], intoFolderNamed: tabFolderText)
+        case .rename(let f): controller.renameFolder(f.id, to: tabFolderText)
+        case nil: break
+        }
+        tabFolderNaming = nil
+    }
+
+    private func closingNote(_ f: TabFolder) -> String {
+        let tabs = controller.tabs.filter { $0.opts.folder == f.id }
+        let working = tabs.filter(\.working).count, needs = tabs.filter { $0.urgency == .needsYou }.count
+        return [tabs.count == 1 ? "1 tab" : "\(tabs.count) tabs",
+                working > 0 ? "\(working) still working" : nil, needs > 0 ? TabUrgency.summary(tabs.map(\.urgency)) : nil]
+            .compactMap { $0 }.joined(separator: ", ") + ". Claude chats stay under “resume chat” in their project’s right-click."
+    }
+
+    /// Whether the dragged tab would change place by being dropped on `section`: into a folder it isn't in, or
+    /// out of its folder onto any project's group. Which project it's under isn't yours to drag.
+    private func takes(_ section: TabSection?) -> Bool {
+        guard case .tab(let id) = drag, let section, let tab = controller.tabs.first(where: { $0.id == id }), !tab.isWatcher else { return false }
+        let now = TabFolders.list[tab.opts.folder]?.id, there = TabFolder.id(of: section.group)
+        return now != there
+    }
+
+    private func hoverDrop(_ section: TabSection?, _ on: Bool) {
+        guard let id = section?.id else { return }
+        if on, takes(section) { dropGroup = id } else if dropGroup == id { dropGroup = nil }
+    }
+
+    /// Every drop on the tab list ends here: what it changes, then the end of any drag.
+    private func dropTab(on section: TabSection?) {
+        if case .tab(let id) = drag, let section, takes(section) { controller.file([id], into: TabFolder.id(of: section.group)) }
+        dropGroup = nil
+        endDrag()
+    }
+
+    /// The line a folder's dormant tabs are behind: "▸ 3 quiet", and how many of them need you.
+    private func quietLine(_ section: TabSection, shown: Bool, tabs: [TabModel], indent: CGFloat) -> some View {
+        HStack(spacing: 4) {
+            Text(shown ? "▾" : "▸")
+            Text("\(tabs.count) quiet")
+            Spacer(minLength: 0)
+            if !shown { foldedStatus(tabs) }
+        }
+        .font(ui(10)).foregroundStyle(detailInk())
+        .padding(.leading, 22 + indent).padding(.trailing, 10).padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(section.quietKey, in: foldedTabGroupsRaw) }
+        .onDrop(of: [.text], delegate: TabGroupDrop(drag: $drag, over: { hoverDrop(section, $0) }, end: { dropTab(on: section) }))
+        .help("tabs in this folder you haven’t used for a day")
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
     }
 
     /// "active 10" / "dormant 5", the status groups' header from before repo grouping.
     private func tabTierHeader(_ tier: TabTierSection, folded: Bool, tabs: [TabModel]) -> some View {
         HStack(spacing: 4) {
-            Text(tier.tier.rawValue)
+            Text(tier.tier.label)
                 .foregroundStyle(Typography.shared.sidebarSecondary)
             Text(folded ? "▸ \(tier.count)" : "\(tier.count)").foregroundStyle(detailInk())
             Spacer(minLength: 0)
@@ -629,7 +733,7 @@ struct SidebarView: View, SidebarType {
 
     /// The zach style's tier header, "01 · ACTIVE 7"; folded, "01 ▸ ACTIVE 7".
     private func zachTierHeader(_ tier: TabTierSection, folded: Bool, number: Int, tabs: [TabModel]) -> some View {
-        ZachLabel(number: number, folded: folded ? true : nil, title: tier.tier.rawValue, count: "\(tier.count)") {
+        ZachLabel(number: number, folded: folded ? true : nil, title: tier.tier.label, count: "\(tier.count)") {
             zachFoldedDot(folded: folded, tabs: tabs, dormant: tier.tier == .dormant)
         }
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(tier.tier.foldKey, in: foldedTabGroupsRaw) }
@@ -650,6 +754,8 @@ struct SidebarView: View, SidebarType {
     /// A tier or repo header's right-click; the same items are in the View menu.
     @ViewBuilder
     private var foldAllMenu: some View {
+        OrganizeMenuItems(controller: controller)
+        Divider()
         TabGroupSortMenu()
         Divider()
         Button("Fold All Groups") { controller.foldAllTabGroups() }
@@ -673,7 +779,8 @@ struct SidebarView: View, SidebarType {
     /// The repo's row, one step in under its tier's header: a click opens its Chief, or its watcher when Settings
     /// says so (a dormant repo has nothing to watch: it folds); the chevron folds it.
     private func groupHeader(_ section: TabSection, folded: Bool, indent: CGFloat, underTier: Bool, tabs: [TabModel]) -> some View {
-        let user = theme.user, hovered = hoverTabGroup == section.id, hasChief = section.group != .shell
+        let folder = TabFolders.list[TabFolder.id(of: section.group)]
+        let user = theme.user, hovered = hoverTabGroup == section.id, hasChief = section.group != .shell && section.tier != .filed
         let note = hasChief ? chief.notes[section.group.key] : nil
         let fold = { foldedTabGroupsRaw = TabGroups.toggledFold(section.id, in: foldedTabGroupsRaw) }
         let watch = { Watcher.open(section.group, dir: root(of: section), in: controller) }
@@ -695,10 +802,18 @@ struct SidebarView: View, SidebarType {
         .onHover { inside in
             if inside { hoverTabGroup = section.id } else if hoverTabGroup == section.id { hoverTabGroup = nil }
         }
+        .onDrop(of: [.text], delegate: TabGroupDrop(drag: $drag, over: { hoverDrop(section, $0) }, end: { dropTab(on: section) }))
         .contextMenu {
             Button(folded ? "Unfold" : "Fold", action: fold)
             if let open { Button(nameWatches ? "Watch with Claude" : "Open Chief", action: open) }
-            ProjectColorMenu(key: section.group.key, name: section.group.name)
+            ProjectColorMenu(key: section.group.key, name: section.group.name, title: folder == nil ? "Project Color" : "Folder Color")
+            if let folder {
+                Button("Rename Folder…") { tabFolderText = folder.name; tabFolderNaming = .rename(folder) }
+                if TabFolders.list.canMove(folder.id, by: -1) { Button("Move Folder Up") { controller.moveFolder(folder.id, by: -1) } }
+                if TabFolders.list.canMove(folder.id, by: 1) { Button("Move Folder Down") { controller.moveFolder(folder.id, by: 1) } }
+                Button("Ungroup") { controller.ungroupFolder(folder.id) }
+                Button("Close All Tabs…") { closingFolder = folder }
+            }
             Divider()
             Menu("New Session") { groupSessionMenu(section) }
             Divider()
@@ -740,8 +855,10 @@ struct SidebarView: View, SidebarType {
         if let dir { Projects.touch(dir) }
         let cmd = agent?.launchCommand(claudeAccount: claudeAccount, model: model)
         let res = agent == .claude ? ClaudeAccounts.shared.restoreCommand(account: claudeAccount) : agent?.restoreCommand
-        controller.addTab(TabOptions(cwd: dir, cmd: cmd, title: section.group.key == "shell" ? nil : section.group.name,
-                                     restoreCmd: res, lastActivity: Date()))
+        let folder = TabFolder.id(of: section.group) // started in a folder, it's listed there, under its project's name
+        controller.addTab(TabOptions(cwd: dir, cmd: cmd,
+                                     title: section.group.key == "shell" ? nil : folder == nil ? section.group.name : TabGroupID.of(cwd: dir).name,
+                                     restoreCmd: res, lastActivity: Date(), folder: folder, placed: folder != nil))
     }
 
     private func root(of section: TabSection) -> String? {
@@ -757,9 +874,10 @@ struct SidebarView: View, SidebarType {
     }
 
     private func newNYCSession(in section: TabSection, project: String) {
-        let cmd = AgyNYC.launch(project: project)
+        let cmd = AgyNYC.launch(project: project), folder = TabFolder.id(of: section.group)
         controller.addTab(TabOptions(cwd: NSHomeDirectory() + "/Code/active/" + project, cmd: cmd,
-                                     title: "\(section.group.name) · NYC", restoreCmd: cmd, lastActivity: Date()))
+                                     title: "\(folder == nil ? section.group.name : project) · NYC", restoreCmd: cmd, lastActivity: Date(),
+                                     folder: folder, placed: folder != nil))
     }
 
     private func projects(in section: ProjectSection) -> [Project] {
@@ -1525,6 +1643,14 @@ enum SidebarDrag: Equatable {
     case folder(String)   // a sidebar folder's id
 }
 
+/// The tab folder's name alert: a new one for a tab, or a rename.
+private enum TabFolderNaming {
+    case new(Int)
+    case rename(TabFolder)
+
+    var title: String { if case .new = self { "new folder" } else { "rename folder" } }
+}
+
 /// The folder-name alert: a new folder (in a section, or inside another folder) or a rename.
 private enum FolderNaming {
     case new(ProjectSection, parent: String?)
@@ -1564,9 +1690,13 @@ private struct TabReorderDrop: DropDelegate {
     /// Drags only reorder within the group shown on screen: status isn't something you
     /// can drop a tab into, and a cross-group move reshuffled the list mid-drag.
     let sameGroup: (Int, Int) -> Bool
+    let over: (Bool) -> Void    // marks the group a tab from elsewhere would be filed in
     let end: () -> Void
 
+    func dropExited(info: DropInfo) { DispatchQueue.main.async { over(false) } }
+
     func dropEntered(info: DropInfo) {
+        DispatchQueue.main.async { over(true) }
         guard case .tab(let from) = drag, from != targetId else { return }
         DispatchQueue.main.async {
             guard sameGroup(from, targetId) else { return }
@@ -1581,6 +1711,22 @@ private struct TabReorderDrop: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         // Also accepts project drags: releasing over the tab list must commit
         // them rather than leave the row visually moved but unsaved.
+        DispatchQueue.main.async { end() }
+        return true
+    }
+}
+
+/// A group's header (or a folder's quiet line): a dragged tab is filed there, or taken out of its folder.
+/// Like every drop target here it ends any drag let go on it.
+private struct TabGroupDrop: DropDelegate {
+    @Binding var drag: SidebarDrag?
+    let over: (Bool) -> Void
+    let end: () -> Void
+
+    func dropEntered(info: DropInfo) { DispatchQueue.main.async { over(true) } }
+    func dropExited(info: DropInfo) { DispatchQueue.main.async { over(false) } }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: drag == nil ? .forbidden : .move) }
+    func performDrop(info: DropInfo) -> Bool {
         DispatchQueue.main.async { end() }
         return true
     }

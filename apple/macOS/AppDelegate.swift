@@ -195,6 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item.representedObject = mode.rawValue
         }
         view.addItem(withTitle: "Sort Tab Groups", action: nil, keyEquivalent: "").submenu = sortGroups
+        view.addItem(withTitle: "Organize Tabs…", action: #selector(organizeTabs), keyEquivalent: "").target = self
+        view.addItem(withTitle: "Undo Organize Tabs", action: #selector(undoOrganizeTabs), keyEquivalent: "").target = self
         view.addItem(withTitle: "Fold All Groups", action: #selector(foldAllGroups), keyEquivalent: "").target = self
         view.addItem(withTitle: "Unfold All Groups", action: #selector(unfoldAllGroups), keyEquivalent: "").target = self
         view.addItem(.separator())
@@ -321,6 +323,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func prevTab() { front?.cycle(-1) }
     @objc private func historyBack() { front?.stepHistory(-1) }
     @objc private func historyForward() { front?.stepHistory(1) }
+    @objc private func organizeTabs() { front?.organizing = true }
+    @objc private func undoOrganizeTabs() { front?.undoOrganize() }
     @objc private func foldAllGroups() { front?.foldAllTabGroups() }
     @objc private func unfoldAllGroups() { front?.unfoldAllTabGroups() }
     @objc private func setTabGroupSort(_ sender: NSMenuItem) {
@@ -359,6 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item.title = ChiefBridge.role == .off ? "Not Taking Requests" : ChiefBridge.shared.status.line
             return false
         }
+        if item.action == #selector(undoOrganizeTabs) { return front?.organizeUndo != nil }
         if item.action == #selector(historyBack) { return front?.canStepHistory(-1) ?? false }
         if item.action == #selector(historyForward) { return front?.canStepHistory(1) ?? false }
         let size = AppModel.shared.theme.textSize, sizes = ThemeManager.textSizes

@@ -1,6 +1,6 @@
 import Foundation
 
-// The sidebar's tab list: active and dormant, with repo groups under each. Which group a tab is
+// The sidebar's tab list: your folders (TabFolders), then active and dormant with repo groups under each. Which group a tab is
 // in, the order groups are drawn in, and what a row's label still needs to say under its header.
 // Foundation only (plus Prompts.swift's Repos), so a plain swiftc script can compile it to test it.
 
@@ -49,6 +49,7 @@ enum TabUrgency: Int, Comparable {
 }
 
 /// The top level of the tab list: tabs you're in the middle of, and the rest.
+/// Above both, `filed`: the folders you made, whose tabs stay put whatever they're doing (TabSection.quiet).
 /// The rule is SidebarGroup's from before f77c5cc, with its needs input / working / ready
 /// groups folded into active: a tab with a prompt up, working, or finished and unseen (straight from the
 /// hooks) is active whatever its timestamp; otherwise it's active if anything touched it — a hook
@@ -56,10 +57,14 @@ enum TabUrgency: Int, Comparable {
 /// has used). Time, not process scanning: it doesn't flicker while a scan catches up. Typing never
 /// moves a tab out of active (it only ever refreshes the timestamp), so a busy tab can't flap.
 enum TabTier: String, CaseIterable {
-    case active, dormant
+    case filed, active, dormant
+
+    /// The header.
+    var label: String { self == .filed ? "folders" : rawValue }
 
     static let activeWindow: TimeInterval = 24 * 60 * 60
 
+    /// Never `.filed`: that is where a tab is listed, not how recently it was used.
     static func of(urgency: TabUrgency, lastActivity: Date?, now: Date = Date()) -> TabTier {
         if urgency != .none { return .active }
         if let t = lastActivity, now.timeIntervalSince(t) < activeWindow { return .active }
@@ -100,17 +105,23 @@ struct TabGroupMember {
     let group: TabGroupID
     let urgency: TabUrgency
     let lastActivity: Date?
-    let tier: TabTier
+    let tier: TabTier     // active or dormant, in a folder or not
+    var folder: TabGroupID? = nil   // the folder it's in
     var watcher = false   // the project's watcher (Watcher.swift): first in its group, and listed where the project is
 }
 
 /// One repo group as drawn under its tier: its tabs in manual order (its watcher first), and the most urgent status
-/// among them. A repo can have one under active and another under dormant.
+/// among them. A repo can have one under active and another under dormant. Or one folder: all its tabs, the
+/// dormant ones last, behind a "3 quiet" line.
 struct TabSection: Equatable {
     let tier: TabTier
     let group: TabGroupID
     var ids: [Int]
     var urgency: TabUrgency
+    var quiet: Set<Int> = []   // a folder's dormant tabs; always empty for a repo group
+
+    /// In the folded set while a folder's quiet tabs are shown (they're hidden to begin with).
+    var quietKey: String { "quiet:" + id }
 
     /// Unique in the list, and the key it's folded under.
     var id: String { tier.rawValue + ":" + group.key }
@@ -129,13 +140,13 @@ struct TabTierSection: Equatable {
 /// and the order of repos within each tier, hold still; the order inside a repo group stays live,
 /// so a drag can reorder it.
 struct TabGroupFreeze: Equatable {
-    struct Place: Equatable { let tier: TabTier; let group: TabGroupID }
+    struct Place: Equatable { let tier: TabTier; let group: TabGroupID; var quiet = false }
     let membership: [Int: Place]
     let order: [String]   // TabSection ids
 
     init(_ tiers: [TabTierSection]) {
         var m: [Int: Place] = [:]
-        for t in tiers { for s in t.repos { for id in s.ids { m[id] = Place(tier: s.tier, group: s.group) } } }
+        for t in tiers { for s in t.repos { for id in s.ids { m[id] = Place(tier: s.tier, group: s.group, quiet: s.quiet.contains(id)) } } }
         membership = m
         order = tiers.flatMap(\.repos).map(\.id)
     }
@@ -168,8 +179,9 @@ enum TabGroups {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: sortKey) }
     }
 
-    /// active, then dormant (an empty one left out), each holding its repo groups ordered by `sort`:
-    /// - `.status`: needs input first, then working, then the rest; within each, most recent first.
+    /// folders, active, then dormant (an empty one left out). Folders keep your order (`folders`, their group
+    /// keys). Under the other two, repo groups are ordered by `sort`:
+    /// - `.status`: by TabUrgency (needs you first); within each, most recent first.
     /// - `.recent`: most recent activity first, regardless of urgency.
     /// - `.name`: alphabetical by group name (shell last).
     /// - `.manual`: keeps `pinned` order (so existing groups never jump when status/activity changes
@@ -181,6 +193,7 @@ enum TabGroups {
     static func tiers(_ members: [TabGroupMember],
                       sort: TabGroupSort = .status,
                       pinned: [String] = [],
+                      folders: [String] = [],
                       frozen: TabGroupFreeze? = nil) -> [TabTierSection] {
         var byId: [String: TabSection] = [:]
         var latest: [String: Date] = [:]   // a group's most recent activity: the max over its tabs
@@ -188,14 +201,17 @@ enum TabGroups {
         let live = Set(members.filter { !$0.watcher && $0.tier == .active }.map(\.group))
         for m in members {
             let tier = m.watcher && live.contains(m.group) ? .active : m.tier
-            let place = frozen?.membership[m.id] ?? TabGroupFreeze.Place(tier: tier, group: m.group)
+            let place = frozen?.membership[m.id]
+                ?? m.folder.map { TabGroupFreeze.Place(tier: .filed, group: $0, quiet: m.tier == .dormant) }
+                ?? TabGroupFreeze.Place(tier: tier, group: m.group)
             let id = TabSection(tier: place.tier, group: place.group, ids: [], urgency: .none).id
             if var s = byId[id] {
                 s.ids.insert(m.id, at: m.watcher ? 0 : s.ids.count)
                 s.urgency = min(s.urgency, m.urgency)
+                if place.quiet { s.quiet.insert(m.id) }
                 byId[id] = s
             } else {
-                byId[id] = TabSection(tier: place.tier, group: place.group, ids: [m.id], urgency: m.urgency)
+                byId[id] = TabSection(tier: place.tier, group: place.group, ids: [m.id], urgency: m.urgency, quiet: place.quiet ? [m.id] : [])
                 firstSeen.append(id)
             }
             if let t = m.lastActivity { latest[id] = max(latest[id] ?? t, t) }
@@ -232,15 +248,23 @@ enum TabGroups {
         let heldSet = Set(held)
         let order = held + ranked.filter { !heldSet.contains($0) }
         return TabTier.allCases.compactMap { tier in
-            let repos = order.compactMap { byId[$0] }.filter { $0.tier == tier }
+            var repos = order.compactMap { byId[$0] }.filter { $0.tier == tier }
+            if tier == .filed {
+                let at = Dictionary(folders.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+                repos.sort { (at[$0.group.key] ?? .max, $0.id) < (at[$1.group.key] ?? .max, $1.id) }
+                for i in repos.indices {
+                    let quiet = repos[i].quiet
+                    repos[i].ids = repos[i].ids.filter { !quiet.contains($0) } + repos[i].ids.filter(quiet.contains)
+                }
+            }
             return repos.isEmpty ? nil : TabTierSection(tier: tier, repos: repos)
         }
     }
 
-    /// The old plain-list rule: while nothing is active, the "dormant" header isn't drawn (nor
+    /// The old plain-list rule: while nothing is active (or in a folder), the "dormant" header isn't drawn (nor
     /// its fold honored), so a window of idle shells reads as a plain list of repo groups.
     static func showsTierHeaders(_ tiers: [TabTierSection]) -> Bool {
-        tiers.contains { $0.tier == .active }
+        tiers.contains { $0.tier != .dormant }
     }
 
     /// What a row says under its group's header. A tab named after its group (a project tab)
@@ -257,7 +281,7 @@ enum TabGroups {
     }
 
     /// The folded set once the active tab has changed from `old` to `new`: whatever hides the new
-    /// active tab opens — its repo group, and its tier if that header is drawn — so its row shows
+    /// active tab opens — its group, its folder's quiet tabs, and its tier if that header is drawn — so its row shows
     /// highlighted. Only on a change: a group folded over the active tab stays folded. Nothing
     /// else opens, so no other group moves.
     static func revealing(active new: Int?, previous old: Int?, in tiers: [TabTierSection], folded raw: String) -> String {
@@ -266,6 +290,7 @@ enum TabGroups {
         var set = folded(raw)
         var changed = set.remove(section.id) != nil
         if showsTierHeaders(tiers), set.remove(section.tier.foldKey) != nil { changed = true }
+        if section.quiet.contains(new), set.insert(section.quietKey).inserted { changed = true }
         return changed ? set.sorted().joined(separator: "\n") : raw
     }
 

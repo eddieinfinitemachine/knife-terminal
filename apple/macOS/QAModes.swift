@@ -43,8 +43,9 @@ enum QAModes {
         case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         case "chief-bridge"?: exit(chiefBridge())
         case "new-tabs"?: exit(newTabs(Array(rest.dropFirst())))
+        case "tab-folders"?: exit(tabFolders(Array(rest.dropFirst())))
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--projects] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge\n       --qa new-tabs <out.png> [--pick <agent> <model> <effort>] [--menu] [--dark|--light] [-newTabStart S] (a pick needs CFFIXED_USER_HOME)")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--projects] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge\n       --qa new-tabs <out.png> [--pick <agent> <model> <effort>] [--menu] [--dark|--light] [-newTabStart S] (a pick needs CFFIXED_USER_HOME)\n       --qa tab-folders <out.png> [--folded] [--quiet] [--menus] [--sheet [--live]] [--check] [--dark|--light] (needs CFFIXED_USER_HOME)")
             exit(2)
         }
     }
@@ -482,6 +483,140 @@ enum QAModes {
         expect("and lights its own row", view.selection.active && view.selection.start.row == 3)
         expect("then it isn't pinned", !view.promptPosition.offTop)
         return ok ? 0 : 1
+    }
+
+    // ─── tab folders and statuses ───
+
+    /// The sidebar with folders and every status. `--folded`: groups shut, `--quiet`: the quiet lines open,
+    /// `--menus`: what right-clicks offer.
+    /// `--sheet`: Organize Tabs with a made-up proposal instead (`--live`: Claude's). `--check`: hook sequences and folder actions
+    /// run on the real tabs and window, pass or fail printed. Opening tabs saves the session, so only in a
+    /// throwaway home: CFFIXED_USER_HOME=<dir>.
+    private static func tabFolders(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--"), ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil
+        else { print("qa tab-folders: give an output .png path, with CFFIXED_USER_HOME set"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        TabFolders.saves = false; Typography.shared.saves = false
+        TabFolders.list = TabFolderList()
+        let wc = KnifeWindowController(bounds: NSRect(x: 0, y: 0, width: 400, height: 300)), app = AppModel.shared
+        defer { for t in wc.tabs { t.terminate() } }
+        func tab(_ dir: String, _ context: String, in folder: String? = nil, days: Double = 0) -> TabModel {
+            let path = "/tmp/knife-qa/" + dir
+            try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            return wc.addTab(TabOptions(cwd: path, title: dir, context: context, lastActivity: Date().addingTimeInterval(-days * 86_400),
+                                        folder: folder.flatMap { TabFolders.list.named($0)?.id }), activateIt: false)
+        }
+        func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+        let types = tab("platform", "supplier types sidebar", in: "Supplier pages"), vendors = tab("platform", "vendors tab layout", in: "Supplier pages")
+        let sorting = tab("design-system", "contact name sorting", in: "Supplier pages")
+        let old = tab("platform", "supplier property editing", in: "Supplier pages", days: 3)
+        _ = tab("platform", "supplier row wrapping", in: "Supplier pages", days: 4)
+        let contract = tab("whop-pos", "contract draft", in: "Client proposals")
+        _ = tab("platform", "proposal share card", in: "Client proposals")
+        let mine = tab("knife-terminal", "tab folders"), prompt = tab("email-tool", "follow-up to supplier"), site = tab("platform", "login error")
+        let dormant = tab("email-tool", "inbox cleanup", days: 2)
+        _ = tab("platform", "talent page load", days: 5)
+        wait(0.5)
+        for t in wc.tabs { t.refreshRepoGroup() }
+        wc.activeId = mine.id
+
+        let symbols = [FolderIcons.key: "symbols"] // volatile: never written to the app's own settings
+        UserDefaults.standard.setVolatileDomain(symbols, forName: UserDefaults.argumentDomain)
+
+        var failed = 0
+        func check(_ what: String, _ ok: Bool) { if !ok { failed += 1 }; print("qa tab-folders: \(ok ? "ok    " : "FAILED") \(what)") }
+        if args.contains("--check") {
+            let t = types
+            app.attention(id: t.id, type: "UserPromptSubmit"); check("a prompt: working", t.urgency == .working)
+            app.attention(id: t.id, type: "Stop", hook: ["last_assistant_message": "Built it.\n\nWant me to merge it?"]); wait(2.3)
+            check("ends on a question: needs you", t.urgency == .needsYou && t.asks && !t.working)
+            app.attention(id: t.id, type: "idle_prompt"); check("the idle nag changes nothing", t.status == .ready && t.asks)
+            t.seen(); t.status = .idle
+            check("looking at it isn't answering it", t.urgency == .needsYou)
+            app.attention(id: t.id, type: "UserPromptSubmit"); check("answering it is", t.urgency == .working && !t.asks)
+            app.attention(id: t.id, type: "Stop", hook: ["last_assistant_message": "Merged."]); wait(2.3)
+            check("ends on a statement: done", t.urgency == .finished)
+            t.seen(); t.status = .idle; check("done goes once looked at", t.urgency == .none)
+            app.attention(id: t.id, type: "idle_prompt"); check("and the nag doesn't bring it back", t.urgency == .none)
+            t.foundAsk(); check("a second look can find an ask", t.urgency == .needsYou)
+            t.markDone(); check("mark as done", t.urgency == .none)
+            t.foundAsk(); check("which sticks for that turn", t.urgency == .none)
+            app.attention(id: t.id, type: "permission_prompt"); check("a permission prompt: needs you", t.urgency == .needsYou)
+            app.attention(id: t.id, type: "PostToolUse"); check("allowed: working", t.urgency == .working)
+            app.attention(id: t.id, type: "permission_prompt"); t.view.onInterrupt?(); check("Esc on a prompt: no longer needs you", t.status != .needsInput)
+            t.seen(); t.status = .idle; t.working = false
+
+            app.windows = [wc]; types.asks = true; app.saveSession("qa"); app.windows = []; types.asks = false
+            let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(Instance.supportFolder + "/session.json")
+            let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(AppModel.SavedSession.self, from: $0) }?.windows.first?.tabs ?? []
+            check("saved with their folders and asks", saved.count == wc.tabs.count && saved.filter { $0.folder != nil }.count == 7
+                  && saved.filter { $0.asks == true }.map(\.context) == [types.context])
+
+            func folder(_ t: TabModel) -> String? { TabFolders.list[t.opts.folder]?.name }
+            wait(0.1); wc.freezeTabGroups(true)
+            wc.file([mine.id], intoFolderNamed: "New one")
+            check("filed while the pointer is over the list", wc.tabSections.contains { $0.group.name == "New one" && $0.ids == [mine.id] })
+            check("and marked as placed by hand", mine.opts.placed && folder(mine) == "New one")
+            wc.file([mine.id], into: nil); check("taken out: the folder goes", folder(mine) == nil && !TabFolders.list.folders.contains { $0.name == "New one" })
+            wc.freezeTabGroups(false)
+            let before = wc.tabs.map { $0.opts.folder }, folders = TabFolders.list
+            wc.organize([("Email", [prompt.id, dormant.id, mine.id]), ("Supplier pages", [types.id])], byHand: [prompt.id])
+            check("organize files what it was given", folder(prompt) == "Email" && folder(dormant) == "Email" && folder(types) == "Supplier pages")
+            check("not a tab placed by hand", folder(mine) == nil)
+            check("one moved in the sheet counts as by hand", prompt.opts.placed && !dormant.opts.placed)
+            check("a folder left empty goes", !TabFolders.list.folders.contains { $0.name == "Client proposals" })
+            wc.undoOrganize(); check("undo puts it all back", wc.tabs.map { $0.opts.folder } == before && TabFolders.list == folders && !prompt.opts.placed)
+            wc.renameFolder(contract.opts.folder!, to: "Proposals"); check("renamed", folder(contract) == "Proposals")
+            wc.moveFolder(contract.opts.folder!, by: -1); check("moved up", wc.tabSections.first?.group.name == "Proposals")
+            let gone = contract.opts.folder!; wc.activeId = contract.id; wc.closeFolder(gone)
+            check("closed with its tabs", wc.tabs.count == 10 && TabFolders.list[gone] == nil && wc.activeId != nil && wc.tabs.contains { $0.id == wc.activeId })
+            wc.ungroupFolder(types.opts.folder!); check("ungrouped", TabFolders.list.folders.isEmpty && wc.tabs.count == 10)
+            print("qa tab-folders: \(failed == 0 ? "all passed" : "\(failed) FAILED")")
+            return failed == 0 ? 0 : 1
+        }
+
+        types.asks = true; vendors.working = true; sorting.attention = true; old.asks = true; contract.attention = true
+        mine.working = true; prompt.status = .needsInput; site.attention = true; dormant.asks = true
+        wait(0.2)
+        if args.contains("--sheet") {
+            let rows = OrganizeTabs.rows(wc).map { r in var r = r; if r.id == mine.id { r.placed = true }; return r }
+            let existing = TabFolders.list.folders.map(\.name)
+            let live = args.contains("--live") ? OrganizeTabs.propose(rows, existing: existing, dir: Manifest.dir + "/recap") : []
+            if args.contains("--live") { print("qa tab-folders: Claude proposes \(live.map { $0.map { "\($0.name) \($0.ids.count)" }.description } ?? "nothing usable")") }
+            var plan: OrganizePlan? = OrganizePlan(rows: rows, existing: existing,
+                                                   proposal: args.contains("--live") ? live ?? [] : [.init(name: "Email and errands", ids: [prompt.id, dormant.id]), .init(name: "Supplier pages", ids: [site.id])])
+            let view = OrganizeTabsView(plan: Binding(get: { plan }, set: { plan = $0 }), failed: false, retry: {}, apply: {}, close: {})
+                .background(Color(nsColor: .windowBackgroundColor))
+            let host = NSHostingView(rootView: view)
+            return snapshot(host, size: host.fittingSize, to: out, label: "qa tab-folders")
+        }
+        var folds = args.contains("--folded") ? wc.tabSections.map(\.id) : []
+        if args.contains("--quiet") { folds += wc.tabSections.map(\.quietKey) }
+        UserDefaults.standard.setVolatileDomain(symbols.merging([TabGroups.foldsKey: folds.joined(separator: "\n")]) { $1 }, forName: UserDefaults.argumentDomain)
+        let host = NSHostingView(rootView: SidebarView(controller: wc).frame(width: 300, height: 760)
+            .background(Color(nsColor: app.theme.nsColor(app.theme.current.background))))
+        let code = snapshot(host, size: NSSize(width: 300, height: 760), to: out, label: "qa tab-folders")
+        guard args.contains("--menus"), code == 0, let window = host.window else { return code }
+        func menu(y: CGFloat) -> NSMenu? { // as a right-click there would find it
+            let e = NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 90, y: 760 - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            let m = host.hitTest(e.locationInWindow)?.menu(for: e) ?? host.menu(for: e)
+            m?.update()
+            return m
+        }
+        func pick(_ m: NSMenu?, _ title: String) {
+            if let i = m?.items.firstIndex(where: { $0.title == title }) { m?.performActionForItem(at: i) } else { print("qa tab-folders: no \(title)") }
+            wait(0.3)
+        }
+        for (what, y) in [("the folders header", 57.0), ("a folder", 84.0), ("its first tab", 109.0), ("a project", 317.0)] {
+            print("qa tab-folders: right-click on \(what): \(menu(y: y)?.items.map { $0.title.isEmpty ? "-" : $0.title } ?? [])")
+        }
+        let move = menu(y: 109)?.items.first { $0.title == "Move to Folder" }?.submenu
+        move?.update(); print("qa tab-folders: move to: \(move?.items.map(\.title) ?? [])")
+        pick(move, "Client proposals"); print("qa tab-folders: now in \(TabFolders.list[types.opts.folder]?.name ?? "none")")
+        pick(menu(y: 84), "Move Folder Down"); print("qa tab-folders: folders \(wc.tabTiers.first?.repos.map(\.group.name) ?? [])")
+        return code
     }
 
     // ─── new project ───

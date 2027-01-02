@@ -61,17 +61,80 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     func regroup() {
         let sort = TabGroups.sort
         let pinned = sort == .manual ? tabSections.map(\.id) : []
-        let next = TabGroups.tiers(tabs.map(\.groupMember), sort: sort, pinned: pinned, frozen: tabFreeze)
+        let next = TabGroups.tiers(tabs.map(\.groupMember), sort: sort, pinned: pinned,
+                                   folders: TabFolders.list.folders.map(\.group.key), frozen: tabFreeze)
         if next != tabTiers { tabTiers = next }
     }
 
-    /// Re-sort immediately when the sort setting changes, even if the pointer is over the sidebar.
+    /// Re-sort immediately, even if the pointer is over the sidebar: the sort setting changed, or you moved a tab or a folder.
     func applyTabGroupSort() {
         let wasFrozen = tabFreeze != nil
         tabFreeze = nil
         regroup()
         if wasFrozen { tabFreeze = TabGroupFreeze(tabTiers) }
     }
+
+    // ─── Folders (TabFolders) ───
+
+    /// Lists tabs in a folder, or (nil) back under their projects. By hand: where they stay, whatever
+    /// Organize Tabs thinks. A project's watcher isn't filed: it stays at the top of its project.
+    func file(_ ids: [Int], into folder: String?, byHand: Bool = true) {
+        for t in tabs where ids.contains(t.id) && !t.isWatcher { t.opts.folder = folder; if byHand { t.opts.placed = true } }
+        foldersChanged()
+    }
+
+    /// Into the folder of that name, made if there isn't one.
+    func file(_ ids: [Int], intoFolderNamed name: String, byHand: Bool = true) {
+        if let f = TabFolders.list.named(name) { file(ids, into: f.id, byHand: byHand) }
+    }
+
+    func renameFolder(_ id: String, to name: String) { TabFolders.list.rename(id, to: name); foldersChanged() }
+    func moveFolder(_ id: String, by step: Int) { TabFolders.list.move(id, by: step); foldersChanged() }
+    /// The folder goes, its tabs go back under their projects.
+    func ungroupFolder(_ id: String) { file(tabs.filter { $0.opts.folder == id }.map(\.id), into: nil, byHand: false) }
+
+    /// Closes the folder's tabs, landing on a tab outside it first, so none of them is opened (and its agent
+    /// started) on the way through.
+    func closeFolder(_ id: String) {
+        let gone = tabs.filter { $0.opts.folder == id }.map(\.id)
+        if let a = activeId, gone.contains(a), let next = sidebarOrder.first(where: { !gone.contains($0.id) && $0.deferredCmd == nil })
+            ?? sidebarOrder.first(where: { !gone.contains($0.id) }) { activate(next.id) }
+        for id in gone { closeTab(id) }
+    }
+
+    private func foldersChanged() {
+        TabFolders.list.prune(used: Set((AppModel.shared.windows.contains { $0 === self } ? AppModel.shared.windows : [self]).flatMap(\.tabs).compactMap(\.opts.folder)))
+        applyTabGroupSort()
+        AppModel.shared.saveSessionSoon()
+    }
+
+    /// What Organize Tabs changed, to put back: every folder as it was, and where each tab was.
+    @Published private(set) var organizeUndo: (folders: TabFolderList, tabs: [Int: (folder: String?, placed: Bool)])?
+
+    /// Files tabs as the sheet left them. `byHand`: the ones you moved there yourself.
+    func organize(_ groups: [(name: String, ids: [Int])], byHand: Set<Int>) {
+        organizeUndo = (TabFolders.list, Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, ($0.opts.folder, $0.opts.placed)) }))
+        var at: [Int: String] = [:]
+        for g in groups { if let f = TabFolders.list.named(g.name) { for id in g.ids { at[id] = f.id } } }
+        for t in tabs where !t.isWatcher && !t.opts.placed {
+            t.opts.folder = at[t.id]
+            if byHand.contains(t.id) { t.opts.placed = true }
+        }
+        foldersChanged()
+    }
+
+    /// Tabs opened since stay where they are.
+    func undoOrganize() {
+        guard let was = organizeUndo else { return }
+        organizeUndo = nil
+        let since = TabFolders.list.folders.filter { f in !was.folders.folders.contains { $0.id == f.id } }
+        TabFolders.list.folders = was.folders.folders + since
+        for t in tabs { if let w = was.tabs[t.id] { t.opts.folder = w.folder; t.opts.placed = w.placed } }
+        foldersChanged()
+    }
+
+    /// The Organize Tabs sheet is up (OrganizeTabs.swift).
+    @Published var organizing = false
 
     /// The sidebar's hover: freeze what's on screen, or let it catch up.
     func freezeTabGroups(_ on: Bool) {
@@ -190,6 +253,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
         if !keepAlive {
             tab.terminate()
             AppModel.shared.tabClosed(tab)
+            if tab.opts.folder != nil { foldersChanged() } // its last tab takes the folder with it
         }
         if tabs.isEmpty {
             if keepAlive || AppModel.shared.windows.count > 1 {

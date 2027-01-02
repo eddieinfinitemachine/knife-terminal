@@ -995,3 +995,17 @@ Joseph: "make the watcher tab always pinned to top of project with name Watcher 
 - [x] Alerts say "<project> · Watcher"; a fresh start after a relaunch takes the project from the folder, not the title
 - [x] Grouping rules 12/12 (swiftc against the real TabGroups.swift), KnifeKit tests, knife-watch-check, `make mac`, `--qa type --projects` and `--qa rows`
 - [ ] Hands-on after a push and relaunch
+
+
+# Tab folders, Organize Tabs, and clearer statuses (2027-01-02, branch feat/tab-folders)
+
+Joseph: "maybe we build ai sorting with a human override option?", then "yeah, also make the improvement to how the statuses read in sidebar". Show him screenshots before anything is pushed.
+
+- [x] Statuses: needs you / working… / done (`TabUrgency`), `TabModel.asks` from the reply's closing paragraph (`TurnEnd`), optional Haiku second look (`SecondLook`, off), Mark as Done, counts on folded headers
+- [x] Fixed on the way: "ready" stayed after you looked; the idle nag turned a finished tab orange; opening a tab with a permission prompt cleared its status; Esc on a prompt left it waiting
+- [x] Folders (`TabFolders`, `TabTier.filed`): menu, drag, quiet line, rename / color / order / ungroup / close, saved with the session
+- [x] Organize Tabs (`OrganizeTabs`, `TabOrganizer`): Sonnet proposes, editable, apply, undo; hand-placed tabs stay
+- [x] Checks: KnifeKit tests, `sh apple/tab-groups-check.sh`, `--qa tab-folders` (`--check`, `--sheet`, light and dark)
+- [ ] Dragging a tab onto a folder and out of it, by hand
+- [x] Joseph has seen the screenshots and said yes to the push
+- [ ] Not built, not asked for yet: filing new tabs by itself

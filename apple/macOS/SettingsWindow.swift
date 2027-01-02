@@ -57,7 +57,7 @@ struct SettingsView: View {
             } header: {
                 Text("Sidebar")
             } footer: {
-                note("How repo groups are ordered under active and dormant. Tabs inside a group always stay in your manual order. Watch it with Claude: a session that follows the project’s live tabs and tells you about conflicts and insights. Check finished chats: a chat that ends on a question says “needs you”. With this on, Claude Haiku also reads the other finished chats, to catch ones that leave you something to do without asking.")
+                note("How repo groups are ordered under active and dormant. Your folders, and the tabs inside any group, always stay in your manual order. Watch it with Claude: a session that follows the project’s live tabs and tells you about conflicts and insights. Check finished chats: a chat that ends on a question says “needs you”. With this on, Claude Haiku also reads the other finished chats, to catch ones that leave you something to do without asking.")
             }
             Section {
                 ForEach(NewTabs.agents, id: \.self) { AgentModelRows(agent: $0) }

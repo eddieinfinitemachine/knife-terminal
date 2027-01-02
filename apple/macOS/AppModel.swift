@@ -539,6 +539,7 @@ final class AppModel: ObservableObject {
                     "needsYou": tab.needsYou,
                     "askPending": tab.askPending,
                     "asks": tab.asks,
+                    "folder": TabFolders.list[tab.opts.folder]?.name ?? "",
                     "limited": tab.limited,
                     "focused": appActive && tab.id == activeId,
                 ]
@@ -675,7 +676,7 @@ final class AppModel: ObservableObject {
 
     /// Ported from the Electron main process: working events animate; a Stop
     /// only chimes when no sub-agents are live, after a short quiet window.
-    private func attention(id: Int, type: String, hook: [String: Any] = [:]) {
+    func attention(id: Int, type: String, hook: [String: Any] = [:]) {
         defer { settleBackground(id) }
         let tab = tabById[id]
         if type == "idle_prompt", tab?.opts.watches != nil { return } // a watcher between looks is waiting on the tabs, not on you
@@ -997,6 +998,7 @@ final class AppModel: ObservableObject {
         var context: String?; var contextPinned: Bool?
         var status: String?       // WorkStatus's rawValue; absent in older files (idle)
         var asks: Bool?           // TabModel.asks; absent in older files (read from the transcript: SecondLook.backfill)
+        var folder: String?; var placed: Bool?   // TabOptions.folder and .placed
         var watches: String? }    // TabOptions.watches
     struct SavedWindow: Codable { var bounds: Bounds?; var tabs: [SavedTab]
         struct Bounds: Codable { var x: Double; var y: Double; var width: Double; var height: Double } }
@@ -1067,7 +1069,7 @@ final class AppModel: ObservableObject {
                          active: t.id == wc.activeId, fixed: t.titleIsFixed,
                          lastActive: t.lastActivity?.timeIntervalSince1970,
                          context: t.context, contextPinned: t.contextPinned ? true : nil,
-                         status: t.workStatus.rawValue, asks: t.asks,
+                         status: t.workStatus.rawValue, asks: t.asks, folder: t.opts.folder, placed: t.opts.placed ? true : nil,
                          watches: t.opts.watches)
             }
             return SavedWindow(bounds: .init(x: b.origin.x, y: b.origin.y, width: b.width, height: b.height), tabs: tabs)
@@ -1206,7 +1208,7 @@ final class AppModel: ObservableObject {
                                                deferCmd: TabTier.defersRestore(cmd: t.cmd, lastActivity: lastActivity),
                                                lastActivity: lastActivity,
                                                workStatus: WorkStatus(saved: t.status),
-                                               asks: t.asks, watches: t.watches),
+                                               folder: t.folder, placed: t.placed ?? false, asks: t.asks, watches: t.watches),
                                     activateIt: false)
                 if t.active == true, activeTabId == nil { activeTabId = tab.id }
             }

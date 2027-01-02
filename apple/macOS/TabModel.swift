@@ -16,6 +16,8 @@ struct TabOptions {
     var workStatus = WorkStatus.idle // restored from the session file (WorkStatus(saved:))
     var guest: String?       // a session shared with us (collaborative mode): mirrored tab id, no local process
     var machine: String?     // set on a guest that is one of our own other Macs' sessions: which Mac runs it
+    var folder: String?      // the folder it's listed in (TabFolders), nil for under its repo
+    var placed = false       // put where it is by hand, in a folder or out of one: Organize Tabs leaves it there
     var asks: Bool?          // restored TabModel.asks; nil from files written before it existed
     var watches: String?     // a project's watcher (Watcher.swift): the TabGroupID.key of the project it watches
 }
@@ -62,7 +64,8 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     var fork: TabOptions? {
         guard agents == [.claude], opts.guest == nil, let sid = sessionId else { return nil }
         return TabOptions(cwd: sessionCwd ?? currentCwd ?? opts.cwd, cmd: "claude --resume \(sid) --fork-session",
-                          title: opts.title, restoreCmd: "claude -c", lastActivity: Date())
+                          title: opts.title, restoreCmd: "claude -c", lastActivity: Date(),
+                          folder: opts.folder, placed: opts.folder != nil)
     }
 
     static func shortAge(_ since: Date) -> String {
@@ -134,6 +137,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         let live = TabUrgency.of(needsYou: status == .needsInput || askPending, working: working || status == .working, attention: attention)
         return TabGroupMember(id: id, group: repoGroup, urgency: urgency, lastActivity: lastActivity,
                               tier: .of(urgency: live, lastActivity: lastActivity),
+                              folder: isWatcher ? nil : TabFolders.list[opts.folder]?.group,
                               watcher: isWatcher)
     }
     /// Looked at: "waiting for you" goes — on the Mac running it too, when this mirrors a session there.

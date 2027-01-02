@@ -351,8 +351,9 @@ struct IconColorMenu: View {
 struct ProjectColorMenu: View {
     let key: String             // TabGroupID.key
     var name: String? = nil
+    var title = "Project Color"   // or "Folder Color"
 
     var body: some View {
-        Menu("Project Color") { TintItems(title: "Project Color", tints: \.projectTints, key: key, name: name) }
+        Menu(title) { TintItems(title: title, tints: \.projectTints, key: key, name: name) }
     }
 }
