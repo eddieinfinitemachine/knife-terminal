@@ -20,6 +20,7 @@ import KnifeKit
 //   Knife Terminal --qa type <out.png> [--custom] [--contrast] [--projects] [--emoji] [--clicks] [--dark|--light]   (sidebar, tab rows, a terminal, the typography panel)
 //   Knife Terminal --qa changelog <out.png> [--person NAME] [--dark|--light]   (this build's own history)
 //   Knife Terminal --qa sticky <out.png> [--replay raw.bytes --prompt "text"] [--width N] [--height N] [--dark|--light]   (the pinned prompt; clicks it too)
+//   Knife Terminal --qa linear <out.png> [--dark|--light]   (Linear issues under the pointer, made up: no key, no network)
 //   Knife Terminal --qa agy-titles     (AgyTitles.swift: every running agy's conversation and title)
 //   Knife Terminal --qa chief-bridge   (a phone, two Macs and two stand-in Chiefs, in memory: no iCloud, no daemon)
 
@@ -40,12 +41,13 @@ enum QAModes {
         case "type"?: exit(typography(Array(rest.dropFirst())))
         case "changelog"?: exit(changelog(Array(rest.dropFirst())))
         case "sticky"?: exit(sticky(Array(rest.dropFirst())))
+        case "linear"?: exit(linear(Array(rest.dropFirst())))
         case "new-project"?: exit(newProject(Array(rest.dropFirst())))
         case "chief-bridge"?: exit(chiefBridge())
         case "new-tabs"?: exit(newTabs(Array(rest.dropFirst())))
         case "tab-folders"?: exit(tabFolders(Array(rest.dropFirst())))
         default:
-            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--projects] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge\n       --qa new-tabs <out.png> [--pick <agent> <model> <effort>] [--menu] [--dark|--light] [-newTabStart S] (a pick needs CFFIXED_USER_HOME)\n       --qa tab-folders <out.png> [--folded] [--quiet] [--menus] [--sheet [--live]] [--check] [--dark|--light] (needs CFFIXED_USER_HOME)")
+            print("usage: --qa board <out.png> [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa chief <out.png> [--state S] [--project] [--tabs] [--width N] [--height N] [--dark|--light] [--scale S]\n       --qa folders <out.png> [--width N] [--dark|--light] [--scale S]\n       --qa rows <out.png> [--width N] [--dark|--light] [--scale S] -userStyle zach\n       --qa recap <transcript.jsonl>\n       --qa new-project <out.png> [--live] [--query Q] [--dark|--light]\n       --qa type <out.png> [--custom] [--contrast] [--projects] [--emoji] [--clicks] [--dark|--light]\n       --qa changelog <out.png> [--person NAME] [--dark|--light]\n       --qa linear <out.png> [--dark|--light]\n       --qa agy-titles\n       --qa chief-bridge\n       --qa new-tabs <out.png> [--pick <agent> <model> <effort>] [--menu] [--dark|--light] [-newTabStart S] (a pick needs CFFIXED_USER_HOME)\n       --qa tab-folders <out.png> [--folded] [--quiet] [--menus] [--sheet [--live]] [--check] [--dark|--light] (needs CFFIXED_USER_HOME)")
             exit(2)
         }
     }
@@ -483,6 +485,100 @@ enum QAModes {
         expect("and lights its own row", view.selection.active && view.selection.start.row == 3)
         expect("then it isn't pinned", !view.promptPosition.offTop)
         return ok ? 0 : 1
+    }
+
+    // ─── Linear issues ───
+
+    /// A terminal off every screen with issue names in it, and real mouse-moved events over them.
+    private static func linear(_ args: [String]) -> Int32 {
+        guard let out = args.first, !out.hasPrefix("--") else { print("qa linear: give an output .png path"); return 2 }
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        let size = NSSize(width: 820, height: 420)
+        let tab = TabModel(id: 990_300, opts: TabOptions(cwd: "/tmp", title: "linear", lastActivity: Date()))
+        defer { tab.terminate(); KnifeTermView.pointerStandIn = nil }
+        let view = tab.view
+        view.remoteSend = { _ in } // nothing reaches the shell
+        AppModel.shared.theme.style(terminal: view)
+        let window = OffScreenWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSApp.appearance
+        let host = NSView(frame: NSRect(origin: .zero, size: size)) // as in TerminalPane
+        host.wantsLayer = true
+        view.frame = host.bounds
+        host.addSubview(view)
+        window.contentView = host
+        window.setFrame(NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size), display: true)
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        func settle(_ s: Double) {
+            let end = Date().addingTimeInterval(s)
+            while Date() < end {
+                if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+            }
+        }
+        func shoot(_ name: String) {
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+            if let ctx = NSGraphicsContext(bitmapImageRep: rep) { // the terminal's own background is its layer's: not in the picture
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                view.nativeBackgroundColor.setFill(); view.bounds.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let path = out.replacingOccurrences(of: ".png", with: name + ".png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            print("qa linear: wrote \(path)")
+        }
+        var ok = true
+        func expect(_ what: String, _ pass: Bool) { print("qa linear: \(pass ? "ok  " : "FAIL") \(what)"); ok = ok && pass }
+        func move(_ col: Int, _ row: Int) {
+            let (w, h) = view.cellSize()
+            let p = NSPoint(x: (CGFloat(col) + 0.5) * w, y: view.bounds.height - (CGFloat(row) + 0.5) * h)
+            KnifeTermView.pointerStandIn = p
+            NSApp.sendEvent(NSEvent.mouseEvent(with: .mouseMoved, location: view.convert(p, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        }
+        settle(0.5)
+        let rows = view.getTerminal().rows
+        func draw(_ top: String = "") {
+            view.feed(text: "\u{1b}[?1049h\u{1b}[2J\u{1b}[H" + top + "⏺ Fixed ENG-20, and ENG-21 is next. Saved as UTF-8.\r\n  https://linear.app/acme/issue/ENG-22/a-title\r\n  ENG-404\u{1b}[\(rows);1H  last row: ENG-20\u{1b}[6;1H")
+            view.scheduleLinkScan(); settle(0.3)
+        }
+        draw()
+        expect("nothing is a link to an issue without a workspace", !view.linkSummary().contains("ENG-20"))
+        move(10, 0); settle(0.5)
+        expect("and no card", view.issueCard == nil)
+        let long = LinearIssue(id: "ENG-20", title: "Guests who open a shared page on their phone are asked to sign in twice", state: "In Progress", stateColor: "#f2c94c", assignee: "sam",
+                               project: "Guest access", priority: "High", summary: "The link signs them in, then the page checks for a team account before it looks at the share. Seen on iPhone only, since the cookie is set for the wrong path there.")
+        LinearIssues.shared.take(LinearWorkspace(name: "Acme", urlKey: "acme", teams: ["ENG"]), answers: [
+            "ENG-20": .issue(long), "ENG-22": .issue(LinearIssue(id: "ENG-22", title: "Short one", state: "Todo")),
+            "ENG-404": .problem("Your key can’t see an issue with this name")])
+        draw()
+        let links = view.linkSummary()
+        expect("issue names are links, UTF-8 isn’t", links.contains("https://linear.app/acme/issue/ENG-20") && links.contains("/ENG-21") && !links.contains("UTF-8"))
+        move(10, 0); settle(0.15)
+        expect("no card while the pointer is passing", view.issueCard == nil)
+        settle(0.5)
+        expect("a card once it rests", view.issueCard != nil)
+        shoot("")
+        move(70, 0); settle(0.05)
+        expect("gone when it moves off", view.issueCard == nil)
+        move(10, 1); settle(0.5)
+        expect("a linear.app address has one too", view.issueCard != nil); shoot("-address")
+        move(3, 2); settle(0.5); shoot("-problem")
+        move(21, 0); settle(0.5); shoot("-loading")
+        move(14, rows - 1); settle(0.5)
+        expect("on the last row it’s above the name, inside the terminal", view.issueCard.map { view.bounds.contains($0.frame) && $0.frame.minY > view.cellSize().h } == true)
+        shoot("-last-row")
+        move(10, 0); settle(0.5)
+        draw("\r\n\r\n\r\n"); settle(0.3)
+        expect("gone when the rows move under it", view.issueCard == nil)
+        draw(); move(11, 0); settle(0.5)
+        let back = view.issueCard != nil
+        window.contentView = NSView(); settle(0.1)
+        expect("gone with its tab", back && view.issueCard == nil)
+        let settings = NSHostingView(rootView: SettingsView().frame(width: SettingsWindow.width))
+        return max(snapshot(settings, size: settings.fittingSize, to: out.replacingOccurrences(of: ".png", with: "-settings.png"), label: "qa linear"), ok ? 0 : 1)
     }
 
     // ─── tab folders and statuses ───

@@ -104,21 +104,26 @@ enum AgentAuth {
     // ─── Keychain ───
     /// Each Knife keeps its own keys, like its own auth.* choices (Knife 2: "knife-terminal.api-key.2").
     private static let service = "knife-terminal.api-key" + (Instance.id.map { "." + $0 } ?? "")
-    private static func query(_ a: Agent) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: a.rawValue]
+    nonisolated private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
-    static func key(_ a: Agent) -> String? {
-        var q = query(a); q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
+    static func key(_ a: Agent) -> String? { key(account: a.rawValue) }
+    static func setKey(_ a: Agent, _ k: String?) { setKey(account: a.rawValue, k) }
+    /// By account name, for a key that isn't an agent's (LinearIssues).
+    nonisolated static func key(account: String) -> String? {
+        var q = query(account); q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
         return String(data: d, encoding: .utf8)
     }
-    static func setKey(_ a: Agent, _ k: String?) {
-        SecItemDelete(query(a) as CFDictionary)
-        guard let k, !k.isEmpty else { return }
-        var q = query(a); q[kSecValueData as String] = Data(k.utf8)
+    @discardableResult
+    nonisolated static func setKey(account: String, _ k: String?) -> Bool {
+        SecItemDelete(query(account) as CFDictionary)
+        guard let k, !k.isEmpty else { return true }
+        var q = query(account); q[kSecValueData as String] = Data(k.utf8)
         let st = SecItemAdd(q as CFDictionary, nil)
-        if st != errSecSuccess { NSLog("knife: saving the \(a.rawValue) API key failed (OSStatus \(st))") }
+        if st != errSecSuccess { NSLog("knife: saving the \(account) API key failed (OSStatus \(st))") }
+        return st == errSecSuccess
     }
 
     // ─── Status ───

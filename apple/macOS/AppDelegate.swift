@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         AppModel.shared.theme.apply()
         DockIcon.apply()
         AppModel.shared.start()
+        LinearIssues.shared.refresh()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -35,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         AppModel.shared.checkSocket()
+        LinearIssues.shared.refreshIfStale()
         AppModel.shared.prompts.reload() // the file may have been edited by hand
         if let wc = AppModel.shared.frontWindow(), let t = wc.activeTab, t.attention {
             t.seen()

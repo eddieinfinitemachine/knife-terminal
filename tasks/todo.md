@@ -1009,3 +1009,14 @@ Joseph: "maybe we build ai sorting with a human override option?", then "yeah, a
 - [ ] Dragging a tab onto a folder and out of it, by hand
 - [x] Joseph has seen the screenshots and said yes to the push
 - [ ] Not built, not asked for yet: filing new tabs by itself
+
+
+# Linear issues under the pointer (2027-01-02, branch feat/linear-hover)
+
+Joseph: "i want to add a feature that lets me hover over linear issue names to see what they are".
+
+- [x] Settings › Linear takes a read-only API key (Keychain). No key: nothing changes, nothing is fetched
+- [x] In terminals, names of the workspace's real teams are links (`LinearRefs`); rest on one, or on a linear.app address, for a card: title, status, description, assignee, project, priority. A click opens it
+- [x] Checks: KnifeKit tests, `--qa linear` (light and dark), both queries accepted by Linear's schema
+- [ ] With a real key, in the installed app: connect, hover, leave the window with a card up, click
+- [ ] Not covered: the chat view and Team View (SwiftUI text has no hover per word), tab names in the sidebar, the phone

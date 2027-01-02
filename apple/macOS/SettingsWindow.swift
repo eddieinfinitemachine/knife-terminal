@@ -66,6 +66,13 @@ struct SettingsView: View {
             } footer: {
                 note("Used by every new chat with that agent, including ones started by Chief or from your phone. A resumed chat keeps its own model.")
             }
+            Section {
+                LinearKeyRow()
+            } header: {
+                Text("Linear")
+            } footer: {
+                note("Rest the pointer on an issue’s name in a terminal, like ENG-123, to see what it is. Click it to open it in Linear. In Linear, go to Settings › Account › Security & Access and make a personal API key with only the Read permission. It’s kept in this Mac’s Keychain.")
+            }
             Section("Appearance") {
                 LabeledContent("Fonts, sizes, colors and icons") { Button("Typography…") { typePanel = true } }
             }

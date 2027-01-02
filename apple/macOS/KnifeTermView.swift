@@ -210,6 +210,14 @@ final class KnifeTermView: LocalProcessTerminalView {
         scheduleLinkScan()
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        // Issue cards follow the pointer. Set before SwiftTerm can look: it puts back what it finds when it stops
+        // tracking. (Not a .mouseMoved tracking area: on macOS 26 those can invent clicks, see SwiftTerm.)
+        newWindow?.acceptsMouseMovedEvents = true
+        if newWindow !== window { endIssueHover() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         scheduleLinkScan() // links weren't tracked while this tab was in the background
@@ -236,6 +244,7 @@ final class KnifeTermView: LocalProcessTerminalView {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.window,
                   self.window?.firstResponder === self else { return event }
+            self.endIssueHover()
             return self.watchingKey { self.handleKey(event) }
         }
     }
@@ -304,9 +313,11 @@ final class KnifeTermView: LocalProcessTerminalView {
     private var lastOpenedEventTimestamp: TimeInterval = -1
 
     private func installMouseMonitor() {
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .mouseMoved]) { [weak self] event in
             guard let self, event.window === self.window else { return event }
             let p = self.convert(event.locationInWindow, from: nil)
+            if event.type == .mouseMoved { self.trackIssue(at: p); return event }
+            self.endIssueHover()
             guard self.bounds.contains(p) else { return event }
             if self.stripMouse(event, at: p) { return nil }
             if event.type == .leftMouseDragged { return event }
@@ -690,6 +701,7 @@ final class KnifeTermView: LocalProcessTerminalView {
     // the cwd), and the same tokens are on screen scan after scan.
     // ponytail: whole cache dropped every 5s, so a file created just now links up to 5s late
     private var fileLinkCache: [String: (URL, String?, NSRange)?] = [:]
+    private var linkCacheTeams: Set<String> = [] // the Linear teams the cached lines were read with
     private var linkLineCache: [String: [(URL, String?, NSRange, NSRange?)]] = [:] // logical line + the row below → its links
     private var fileLinkCacheAt = Date.distantPast
     private var fileLinkCacheCwd: String?
@@ -697,11 +709,13 @@ final class KnifeTermView: LocalProcessTerminalView {
     private func rescanLinks() {
         guard let det = Self.urlDetector else { return }
         refreshCwdIfStale()
-        if fileLinkCacheCwd != cachedCwd || Date().timeIntervalSince(fileLinkCacheAt) > 5 {
+        let linear = LinearIssues.shared.workspace
+        if fileLinkCacheCwd != cachedCwd || linkCacheTeams != linear?.teams ?? [] || Date().timeIntervalSince(fileLinkCacheAt) > 5 {
             fileLinkCache.removeAll(keepingCapacity: true)
             linkLineCache.removeAll(keepingCapacity: true)
             fileLinkCacheAt = Date()
             fileLinkCacheCwd = cachedCwd
+            linkCacheTeams = linear?.teams ?? []
         }
         let t = getTerminal()
         var found: [ScreenLink] = []
@@ -767,6 +781,11 @@ final class KnifeTermView: LocalProcessTerminalView {
                     self.fileLinkCache.updateValue(resolved, forKey: candidate) // nil is cached too: most tokens are not paths
                     return resolved
                 }
+                if let linear {
+                    for (id, range) in LinearRefs.find(in: text, teams: linear.teams, skipping: fresh.map(\.2)) {
+                        if let url = linear.url(id) { fresh.append((url, nil, range, nil)) }
+                    }
+                }
                 linkLineCache[key] = fresh
                 hits = fresh
             }
@@ -781,6 +800,69 @@ final class KnifeTermView: LocalProcessTerminalView {
         }
         screenLinks = found
         refreshLinkOverlay()
+    }
+
+    // ─── A Linear issue under the pointer: a card says what it is (LinearIssues.swift) ───
+
+    private var issueHover: (id: String, task: Task<Void, Never>)?
+    private(set) var issueCard: NSView?
+
+    /// The issue at a point, and its first row there: one of ours, or a linear.app address.
+    private func issueAt(_ p: NSPoint) -> (id: String, span: (row: Int, cols: Range<Int>))? {
+        guard LinearIssues.shared.workspace != nil, bounds.contains(p), p.y <= bounds.height - promptPosition.stripHeight else { return nil }
+        let (col, row) = cellHit(p)
+        guard let link = linkAt(col: col, row: row), let id = LinearRefs.id(in: link.url), let span = link.spans.first else { return nil }
+        return (id, span)
+    }
+
+    private func trackIssue(at p: NSPoint) {
+        let hit = issueAt(p)
+        guard hit?.id != issueHover?.id else { return }
+        endIssueHover()
+        guard let hit else { return }
+        issueHover = (hit.id, Task { [weak self] in
+            Task { await LinearIssues.shared.look(up: hit.id) } // now: the answer is often back before the card is up
+            try? await Task.sleep(for: .milliseconds(300)) // the pointer has to rest, so passing over a list shows nothing
+            var shown: LinearIssues.Answer??
+            // A loop, because nothing says that the pointer left the window or that the rows moved under it
+            while !Task.isCancelled, let self, self.issueUnderPointer == hit.id {
+                let answer = LinearIssues.shared.known(hit.id)
+                if shown != .some(answer) { self.showIssue(hit.id, answer, by: hit.span); shown = .some(answer) }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if !Task.isCancelled { self?.endIssueHover() }
+        })
+    }
+
+    static var pointerStandIn: NSPoint? // `--qa linear`: where the pointer is, in the view
+
+    private var issueUnderPointer: String? {
+        if let p = Self.pointerStandIn { return issueAt(p)?.id }
+        guard let window, NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber else { return nil }
+        return issueAt(convert(window.mouseLocationOutsideOfEventStream, from: nil))?.id
+    }
+
+    private func endIssueHover() {
+        guard let h = issueHover else { return }
+        h.task.cancel()
+        issueHover = nil
+        issueCard?.removeFromSuperview()
+        issueCard = nil
+    }
+
+    /// Below the name, or above it when there's no room, inside the terminal. nil: still asking.
+    private func showIssue(_ id: String, _ result: LinearIssues.Answer?, by span: (row: Int, cols: Range<Int>)) {
+        issueCard?.removeFromSuperview()
+        let card = LinearCardHost(rootView: LinearCard(id: id, answer: result))
+        let size = card.fittingSize, (w, h) = cellSize()
+        let under = frame.height - CGFloat(span.row + 1) * h - 4 - size.height
+        let y = under >= 4 ? under : min(frame.height - CGFloat(span.row) * h + 4, frame.height - size.height - 4)
+        let x = max(4, min(CGFloat(span.cols.lowerBound) * w, bounds.width - PromptRail.width - 4 - size.width))
+        card.frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+        card.wantsLayer = true
+        card.layer?.zPosition = 20 // over the link underlines
+        addSubview(card)
+        issueCard = card
     }
 
     /// The links a click would open right now, for the `tab links` socket verb.
