@@ -26,6 +26,7 @@ struct SettingsView: View {
     @AppStorage(TabGroups.sortKey) private var sortRaw = ""   // redraws on a change; read through TabGroups
     @AppStorage(Watcher.key) private var nameWatches = false
     @AppStorage("typePanel") private var typePanel = false
+    @AppStorage(SecondLook.key) private var secondLook = false
     @ObservedObject private var catalog = TeamModelCatalog.shared
 
     var body: some View {
@@ -52,10 +53,11 @@ struct SettingsView: View {
                     Text("Open its Chief").tag(false)
                     Text("Watch it with Claude").tag(true)
                 }
+                Toggle("Check finished chats for requests", isOn: $secondLook)
             } header: {
                 Text("Sidebar")
             } footer: {
-                note("How repo groups are ordered under active and dormant. Tabs inside a group always stay in your manual order. Watch it with Claude: a session that follows the project’s live tabs and tells you about conflicts and insights.")
+                note("How repo groups are ordered under active and dormant. Tabs inside a group always stay in your manual order. Watch it with Claude: a session that follows the project’s live tabs and tells you about conflicts and insights. Check finished chats: a chat that ends on a question says “needs you”. With this on, Claude Haiku also reads the other finished chats, to catch ones that leave you something to do without asking.")
             }
             Section {
                 ForEach(NewTabs.agents, id: \.self) { AgentModelRows(agent: $0) }

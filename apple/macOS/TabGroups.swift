@@ -26,13 +26,23 @@ struct TabGroupID: Hashable {
     }
 }
 
-/// How much a tab wants you, most first. A group ranks, and a folded header shows, its most urgent tab's.
+/// Where a tab stands, what wants you most first. A group ranks by its most urgent tab's; the row's dot and
+/// word, and a folded header's, say it: "needs you", "done", "working…", or nothing.
 enum TabUrgency: Int, Comparable {
-    case needsInput, working, none
+    case needsYou   // it can't go on without you: a prompt or question on screen, or its last words asked something
+    case finished   // the turn ended (or a bell rang) while you were elsewhere, and nothing was asked
+    case working
+    case none       // finished and seen, or nothing going on
 
-    /// `attention` is the row's orange dot (needs input, or finished while you were elsewhere).
-    static func of(attention: Bool, needsInput: Bool, working: Bool) -> TabUrgency {
-        attention || needsInput ? .needsInput : working ? .working : .none
+    static func of(needsYou: Bool, working: Bool, attention: Bool) -> TabUrgency {
+        needsYou ? .needsYou : working ? .working : attention ? .finished : .none
+    }
+
+    /// What a folded header says about the tabs it hides: how many need you, else how many are done and
+    /// unseen; "" when it has nothing to say in words (the dot still shows working).
+    static func summary(_ tabs: [TabUrgency]) -> String {
+        let needs = tabs.filter { $0 == .needsYou }.count, done = tabs.filter { $0 == .finished }.count
+        return needs > 0 ? "\(needs) need\(needs == 1 ? "s" : "") you" : done > 0 ? "\(done) done" : ""
     }
 
     static func < (a: TabUrgency, b: TabUrgency) -> Bool { a.rawValue < b.rawValue }
@@ -40,7 +50,7 @@ enum TabUrgency: Int, Comparable {
 
 /// The top level of the tab list: tabs you're in the middle of, and the rest.
 /// The rule is SidebarGroup's from before f77c5cc, with its needs input / working / ready
-/// groups folded into active: a tab that's needing input, working or ready (straight from the
+/// groups folded into active: a tab with a prompt up, working, or finished and unseen (straight from the
 /// hooks) is active whatever its timestamp; otherwise it's active if anything touched it — a hook
 /// event, typing, opening it — in the last 24 hours, and dormant after a day (or a shell nobody
 /// has used). Time, not process scanning: it doesn't flicker while a scan catches up. Typing never
@@ -50,8 +60,8 @@ enum TabTier: String, CaseIterable {
 
     static let activeWindow: TimeInterval = 24 * 60 * 60
 
-    static func of(urgency: TabUrgency, ready: Bool, lastActivity: Date?, now: Date = Date()) -> TabTier {
-        if urgency != .none || ready { return .active }
+    static func of(urgency: TabUrgency, lastActivity: Date?, now: Date = Date()) -> TabTier {
+        if urgency != .none { return .active }
         if let t = lastActivity, now.timeIntervalSince(t) < activeWindow { return .active }
         return .dormant
     }
@@ -66,7 +76,7 @@ enum TabTier: String, CaseIterable {
             || (first == "env" && words.contains("claude"))
             || (first == "python3" && words.contains(where: { $0.hasSuffix("/clauto.py") }))
         guard isAgent else { return false }
-        return of(urgency: .none, ready: false, lastActivity: lastActivity, now: now) == .dormant
+        return of(urgency: .none, lastActivity: lastActivity, now: now) == .dormant
     }
 
     /// "claude --resume <id>" (including CLAUDE_CONFIG_DIR= / env -u / clauto prefixes) → the id.
@@ -134,8 +144,8 @@ struct TabGroupFreeze: Equatable {
 /// How repo groups are ordered under each tier (active / dormant) in the sidebar.
 /// Tabs inside a repo group always stay in manual order.
 enum TabGroupSort: String, CaseIterable {
-    case status   // needs input, then working, then most recent activity
-    case recent   // most recent activity, ignoring working / needs-input status
+    case status   // needs you, then done and unseen, then working, then most recent activity
+    case recent   // most recent activity, ignoring status
     case name     // alphabetical by repo or folder name (shell last)
     case manual   // keep current order; new groups append, never automatically resorted
 

@@ -538,6 +538,7 @@ final class AppModel: ObservableObject {
                     "attention": tab.attention,
                     "needsYou": tab.needsYou,
                     "askPending": tab.askPending,
+                    "asks": tab.asks,
                     "limited": tab.limited,
                     "focused": appActive && tab.id == activeId,
                 ]
@@ -707,6 +708,7 @@ final class AppModel: ObservableObject {
             default: break
             }
             if let tab {
+                if tab.asks { tab.asks = false }
                 if tab.status != .working { tab.status = .working } // every tool call of every agent: publish only a change
                 tab.moveWorkStatus(.turnStarted)
                 if !tab.working {
@@ -731,7 +733,8 @@ final class AppModel: ObservableObject {
         }
         if let tab, tab.working { tab.working = false; tabStateChanged(tab) }
         if type == "SessionEnd" { agents.removeValue(forKey: id); mainDone.remove(id); clearAgy(id); return }
-        if let tab {
+        // the nag a minute after a finished turn says nothing new: the tab stays done, or asking, or looked at
+        if let tab, type != "idle_prompt" || (tab.status != .ready && tab.status != .idle) {
             if tab.status != .needsInput { tab.status = .needsInput }
             if let e = WorkStatus.Event.attention(type) { tab.moveWorkStatus(e) } // not the idle nag: review stays
             markAttention(tab, fromBell: false)
@@ -760,7 +763,10 @@ final class AppModel: ObservableObject {
             if let tab = self.tabById[id] {
                 if tab.working { tab.working = false }
                 if tab.status != .ready { tab.status = .ready }
-                tab.moveWorkStatus(.turnFinished)
+                let asking = TurnEnd.asks(tab.lastReply)
+                tab.turnEnded(asking: asking)
+                tab.moveWorkStatus(asking ? .needsYou : .turnFinished)
+                if !asking { SecondLook.at(tab) }
                 self.markAttention(tab, fromBell: false)
                 self.tabStateChanged(tab)
                 Board.shared.turnEnded(tab)
@@ -990,6 +996,7 @@ final class AppModel: ObservableObject {
         var lastActive: Double?    // epoch seconds; restores active vs dormant across relaunches
         var context: String?; var contextPinned: Bool?
         var status: String?       // WorkStatus's rawValue; absent in older files (idle)
+        var asks: Bool?           // TabModel.asks; absent in older files (read from the transcript: SecondLook.backfill)
         var watches: String? }    // TabOptions.watches
     struct SavedWindow: Codable { var bounds: Bounds?; var tabs: [SavedTab]
         struct Bounds: Codable { var x: Double; var y: Double; var width: Double; var height: Double } }
@@ -1060,7 +1067,8 @@ final class AppModel: ObservableObject {
                          active: t.id == wc.activeId, fixed: t.titleIsFixed,
                          lastActive: t.lastActivity?.timeIntervalSince1970,
                          context: t.context, contextPinned: t.contextPinned ? true : nil,
-                         status: t.workStatus.rawValue, watches: t.opts.watches)
+                         status: t.workStatus.rawValue, asks: t.asks,
+                         watches: t.opts.watches)
             }
             return SavedWindow(bounds: .init(x: b.origin.x, y: b.origin.y, width: b.width, height: b.height), tabs: tabs)
         }
@@ -1197,11 +1205,13 @@ final class AppModel: ObservableObject {
                                                restoreCmd: t.cmd,
                                                deferCmd: TabTier.defersRestore(cmd: t.cmd, lastActivity: lastActivity),
                                                lastActivity: lastActivity,
-                                               workStatus: WorkStatus(saved: t.status), watches: t.watches),
+                                               workStatus: WorkStatus(saved: t.status),
+                                               asks: t.asks, watches: t.watches),
                                     activateIt: false)
                 if t.active == true, activeTabId == nil { activeTabId = tab.id }
             }
         }
+        SecondLook.backfill(wc.tabs)
         if wc.tabs.isEmpty { wc.addTab(); wc.defaultTabId = wc.activeId }
         else { wc.activate(activeTabId ?? wc.tabs[0].id) }
     }

@@ -92,6 +92,7 @@ final class RecapStore: ObservableObject {
             recaps[key] = SessionRecap(recap: out.recap, waiting: out.waiting, next: out.next, lastId: lastId, at: Date())
             if failed[key] != nil { failed[key] = nil }
             save()
+            if !out.waiting.isEmpty { SecondLook.found(transcript: key) }
         } else {
             failed[key] = Date()   // no output or no usable JSON: leave the key alone for a minute
         }

@@ -122,7 +122,10 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
                 tab.$repoGroup.dropFirst().removeDuplicates().map { _ in () },
                 tab.$attention.dropFirst().removeDuplicates().map { _ in () },
                 tab.$working.dropFirst().removeDuplicates().map { _ in () }),
-            tab.$status.dropFirst().removeDuplicates().map { _ in () })
+            Publishers.Merge3(
+                tab.$status.dropFirst().removeDuplicates().map { _ in () },
+                tab.$asks.dropFirst().removeDuplicates().map { _ in () },
+                tab.$askPending.dropFirst().removeDuplicates().map { _ in () }))
             // @Published fires in willSet, before the tab holds the new value: regroup after it lands
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.regroup(); self?.objectWillChange.send() }
@@ -172,7 +175,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
         if let cwd = activeTab?.opts.cwd { Projects.touch(cwd) } // switching to a tab = using its project
         if NSApp.isActive, window?.isKeyWindow ?? false, t.attention {
             t.seen()
-            t.status = t.working ? .working : .idle
+            t.status = t.needsYou ? .needsInput : t.working ? .working : .idle // looking at a prompt doesn't answer it
         }
         AppModel.shared.saveSessionSoon()
         ChiefClient.shared.notifyFocus(tabId: id, appActive: NSApp.isActive)
@@ -256,7 +259,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     func windowDidBecomeKey(_ notification: Notification) {
         if let t = activeTab, t.attention {
             t.seen()
-            t.status = t.working ? .working : .idle
+            t.status = t.needsYou ? .needsInput : t.working ? .working : .idle // looking at a prompt doesn't answer it
         }
         AppModel.shared.mostRecentWindow = self
         ChiefClient.shared.notifyFocus(tabId: activeId, appActive: NSApp.isActive)

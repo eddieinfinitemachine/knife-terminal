@@ -296,7 +296,7 @@ struct SidebarView: View, SidebarType {
                                                    number: (controller.tabTiers.firstIndex { $0.tier == tier.tier } ?? 0) + 1,
                                                    tabs: tier.repos.flatMap(\.ids).compactMap { byId[$0] })
                                 } else {
-                                    tabTierHeader(tier, folded: tierShut)
+                                    tabTierHeader(tier, folded: tierShut, tabs: tier.repos.flatMap(\.ids).compactMap { byId[$0] })
                                 }
                             }
                             if !tierShut {
@@ -589,6 +589,7 @@ struct SidebarView: View, SidebarType {
                 sameGroup: sameShownGroup, end: endDrag))
             .contextMenu {
                 Button("Rename…") { startTabRename(tab) } // this row's tab, as a double-click does
+                MarkDoneItem(tab: tab)
                 ProjectColorMenu(key: tab.repoGroup.key, name: tab.repoGroup.name)
                 if theme.user.emoticons { IconColorMenu(path: tab.opts.cwd, name: tab.title) }
                 if theme.user.rightTitles { WorkStatusMenu(tab: tab) } // the style that shows the word
@@ -609,13 +610,13 @@ struct SidebarView: View, SidebarType {
     }
 
     /// "active 10" / "dormant 5", the status groups' header from before repo grouping.
-    private func tabTierHeader(_ tier: TabTierSection, folded: Bool) -> some View {
+    private func tabTierHeader(_ tier: TabTierSection, folded: Bool, tabs: [TabModel]) -> some View {
         HStack(spacing: 4) {
             Text(tier.tier.rawValue)
                 .foregroundStyle(Typography.shared.sidebarSecondary)
             Text(folded ? "▸ \(tier.count)" : "\(tier.count)").foregroundStyle(detailInk())
             Spacer(minLength: 0)
-            if folded { foldedStatus(tier.urgency) }
+            if folded { foldedStatus(tabs) }
         }
         .font(ui(10))
         .padding(.horizontal, 10)
@@ -629,7 +630,7 @@ struct SidebarView: View, SidebarType {
     /// The zach style's tier header, "01 · ACTIVE 7"; folded, "01 ▸ ACTIVE 7".
     private func zachTierHeader(_ tier: TabTierSection, folded: Bool, number: Int, tabs: [TabModel]) -> some View {
         ZachLabel(number: number, folded: folded ? true : nil, title: tier.tier.rawValue, count: "\(tier.count)") {
-            zachFoldedDot(folded: folded, urgency: tier.urgency, tabs: tabs, dormant: tier.tier == .dormant)
+            zachFoldedDot(folded: folded, tabs: tabs, dormant: tier.tier == .dormant)
         }
         .onTapGesture { foldedTabGroupsRaw = TabGroups.toggledFold(tier.tier.foldKey, in: foldedTabGroupsRaw) }
         .contextMenu { foldAllMenu }
@@ -638,11 +639,11 @@ struct SidebarView: View, SidebarType {
     /// A folded zach header's status: with zachDots its loudest tab's dot in the rows' dot column
     /// (laid out folded or not, so folding moves nothing); otherwise the house dot and word.
     @ViewBuilder
-    private func zachFoldedDot(folded: Bool, urgency: TabUrgency, tabs: [TabModel], dormant: Bool) -> some View {
+    private func zachFoldedDot(folded: Bool, tabs: [TabModel], dormant: Bool) -> some View {
         if theme.user.zachDots {
             ZachDotColumn { if folded { ZachHeaderDot(tabs: tabs, dormant: dormant) } }
         } else if folded {
-            foldedStatus(urgency)
+            foldedStatus(tabs)
         }
     }
 
@@ -655,16 +656,16 @@ struct SidebarView: View, SidebarType {
         Button("Unfold All Groups") { controller.unfoldAllTabGroups() }
     }
 
-    /// A folded header still says when a tab inside wants you: the needs-input dot and word,
-    /// else the working dot.
+    /// A folded header still says what the tabs inside want: "2 need you" in the rows' orange, else "3 done",
+    /// else just the working dot.
     @ViewBuilder
-    private func foldedStatus(_ urgency: TabUrgency) -> some View {
-        if urgency != .none {
-            Circle()
-                .fill(urgency == .needsInput ? theme.attentionColor : theme.accentColor)
-                .frame(width: 6, height: 6)
-            if urgency == .needsInput {
-                Text("needs input").font(ui(9)).foregroundStyle(theme.attentionColor)
+    private func foldedStatus(_ tabs: [TabModel]) -> some View {
+        let all = tabs.map(\.urgency), words = TabUrgency.summary(all)
+        if let top = all.min(), top != .none {
+            Circle().fill(top.color(theme)).frame(width: 6, height: 6)
+            if !words.isEmpty {
+                Text(words).font(ui(9)).fixedSize()
+                    .foregroundStyle(top == .needsYou ? AnyShapeStyle(theme.attentionColor) : AnyShapeStyle(Typography.shared.sidebarSecondary))
             }
         }
     }
@@ -687,7 +688,7 @@ struct SidebarView: View, SidebarType {
             selected: hasChief && controller.showChief && controller.chiefProjectKey == section.group.key,
             note: note, indent: indent, underTier: underTier, fold: fold
         ) {
-            zachFoldedDot(folded: folded, urgency: section.urgency, tabs: tabs, dormant: section.tier == .dormant)
+            zachFoldedDot(folded: folded, tabs: tabs, dormant: section.tier == .dormant)
         } plus: { // past the dot column too (16 pt + the stack's 6) where it follows the "+"
             groupPlusTarget(section, hovered: hovered, inset: user.rightTitles ? 34 : user.sectionRules ? 12 : 10, reach: note == nil ? 28 : 11)
         }
@@ -2064,12 +2065,12 @@ struct TabRow: View, SidebarType {
     @State private var hovering = false
 
     private var accent: Color { theme.accentColor }
-    private var signalOrange: Color { theme.attentionColor }
 
     var body: some View {
         let _ = Perf.tabRowBody()
+        let urgency = tab.urgency
         HStack(spacing: 6) {
-            PulseDot(color: tab.attention ? signalOrange : (tab.working ? accent : .clear), size: 6, pulsing: isPulsing)
+            PulseDot(color: urgency.color(theme), size: 6, pulsing: urgency == .working)
             if theme.user.emoticons {
                 FolderSymbol(emoji: tab.emoji, path: tab.opts.cwd, name: tab.title, own: tab.isWatcher ? Watcher.symbol : nil)
             }
@@ -2082,10 +2083,10 @@ struct TabRow: View, SidebarType {
                     Text("×").font(ui(11)).foregroundStyle(labelInk(theme.muted))
                 }
                 .buttonStyle(.plain)
-            } else if let word = statusWord {
+            } else if let word = urgency.word {
                 Text(word)
-                    .font(ui(9))
-                    .foregroundStyle(tab.status == .needsInput ? signalOrange : Typography.shared.sidebarSecondary)
+                    .font(ui(9)).fixedSize()
+                    .foregroundStyle(urgency == .needsYou ? AnyShapeStyle(theme.attentionColor) : AnyShapeStyle(Typography.shared.sidebarSecondary))
             }
         }
         .padding(.leading, 10 + indent).padding(.trailing, 10).padding(.vertical, 4)
@@ -2113,15 +2114,35 @@ struct TabRow: View, SidebarType {
             .foregroundColor(active ? Typography.shared.sidebarSecondary : Typography.shared.sidebarTertiary)
     }
 
-    private var isPulsing: Bool { tab.working && !tab.attention }
+}
 
-    private var statusWord: String? {
-        switch tab.status {
-        case .idle: nil
+extension TabUrgency {
+    /// The row's word. Orange is only ever "needs you"; finished work is grey, and goes once you've looked.
+    var word: String? {
+        switch self {
+        case .needsYou: "needs you"
+        case .finished: "done"
         case .working: "working…"
-        case .ready: "ready"
-        case .needsInput: "needs input"
+        case .none: nil
         }
+    }
+
+    @MainActor
+    func color(_ theme: ThemeManager) -> Color {
+        switch self {
+        case .needsYou: theme.attentionColor
+        case .finished: Color(nsColor: .secondaryLabelColor)
+        case .working: theme.accentColor
+        case .none: .clear
+        }
+    }
+}
+
+/// Right-click on a tab that needs you, or is done and unseen: you've dealt with it. Its own view so it watches the tab.
+private struct MarkDoneItem: View {
+    @ObservedObject var tab: TabModel
+    var body: some View {
+        if tab.urgency == .needsYou || tab.urgency == .finished { Button("Mark as Done") { tab.markDone() } }
     }
 }
 

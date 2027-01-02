@@ -16,6 +16,7 @@ struct TabOptions {
     var workStatus = WorkStatus.idle // restored from the session file (WorkStatus(saved:))
     var guest: String?       // a session shared with us (collaborative mode): mirrored tab id, no local process
     var machine: String?     // set on a guest that is one of our own other Macs' sessions: which Mac runs it
+    var asks: Bool?          // restored TabModel.asks; nil from files written before it existed
     var watches: String?     // a project's watcher (Watcher.swift): the TabGroupID.key of the project it watches
 }
 
@@ -80,6 +81,26 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     }
     @Published var attention = false
     @Published var status: TabStatus = .idle
+    /// The last turn ended by asking you something (TurnEnd, or a second look's recap). Unlike `attention` it
+    /// stays once you've looked: until your next prompt, or until you mark the tab done.
+    @Published var asks = false
+    var asksDismissed = false    // marked done: this turn isn't asked about again
+
+    /// Where it stands, as its row says it.
+    var urgency: TabUrgency {
+        .of(needsYou: status == .needsInput || askPending || asks, working: working || status == .working, attention: attention)
+    }
+    /// A finished turn: whether it left you something to answer.
+    func turnEnded(asking: Bool) { asksDismissed = false; if asks != asking { asks = asking } }
+    /// What a later look at the same turn found. Never takes an ask back.
+    func foundAsk() { if !asks, !asksDismissed, !working, status != .working, !isWatcher { asks = true; moveWorkStatus(.needsYou) } }
+    /// The row's "Mark as Done".
+    func markDone() {
+        asks = false; asksDismissed = true
+        if status == .needsInput || status == .ready { status = .idle }
+        seen(); moveWorkStatus(.picked(.done))
+        AppModel.shared.tabStateChanged(self); AppModel.shared.saveSessionSoon()
+    }
     /// The sidebar's written status. Hooks move it (`moveWorkStatus`) and the user picks it; a
     /// pick holds until the next hook moves it. Separate from `status`, which drives the dot and groups.
     @Published private(set) var workStatus = WorkStatus.idle
@@ -109,10 +130,10 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
 
     /// Read on every regroup; the app's 15 s timer regroups, so a tab slides to dormant once its day is up.
     var groupMember: TabGroupMember {
-        let urgency = TabUrgency.of(attention: attention, needsInput: status == .needsInput,
-                                    working: working || status == .working)
+        // an old question doesn't hold a tab in active: it keeps its "needs you" in dormant, which says how many
+        let live = TabUrgency.of(needsYou: status == .needsInput || askPending, working: working || status == .working, attention: attention)
         return TabGroupMember(id: id, group: repoGroup, urgency: urgency, lastActivity: lastActivity,
-                              tier: .of(urgency: urgency, ready: status == .ready, lastActivity: lastActivity),
+                              tier: .of(urgency: live, lastActivity: lastActivity),
                               watcher: isWatcher)
     }
     /// Looked at: "waiting for you" goes — on the Mac running it too, when this mirrors a session there.
@@ -303,6 +324,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         super.init()
         lastActivity = opts.lastActivity
         workStatus = opts.workStatus
+        asks = opts.asks ?? false
         agents = Agent.detect(opts.restoreCmd ?? opts.cmd)
         agyConversation = AgyConversation.conversation(inCommand: opts.restoreCmd ?? opts.cmd)
         used = Set(agents)
@@ -357,6 +379,8 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         }
         view.onInterrupt = { [weak self] in
             self?.limited = false
+            if let self, self.status == .needsInput { self.status = .idle } // Esc on a permission prompt answers it,
+            if let self, self.askPending { self.askEnded() }                // and on a question cancels it; no hook says so
             guard let self, self.working || self.status == .working else { return }
             self.working = false
             self.status = .idle
@@ -587,13 +611,13 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     // never runs under Remote Control. Only a picker whose options end in "Chat about this" is
     // answered, so permission prompts are never touched.
     private var askIdle: DispatchWorkItem?
-    var askPending = false
+    @Published private(set) var askPending = false
     @Published var askDeadline: Date? // when the pending question auto-picks; the footer counts down to it
     static var questionTimeout: TimeInterval { UserDefaults.standard.object(forKey: "questionTimeout") as? Double ?? 300 }
 
-    func askStarted() { askPending = true; armAsk() }
+    func askStarted() { if !askPending { askPending = true }; armAsk() }
     /// Every hook that isn't a Notification lands here (each tool call): publish only a change.
-    func askEnded() { askPending = false; askIdle?.cancel(); askIdle = nil; if askDeadline != nil { askDeadline = nil } }
+    func askEnded() { if askPending { askPending = false }; askIdle?.cancel(); askIdle = nil; if askDeadline != nil { askDeadline = nil } }
 
     private func armAsk() {
         askIdle?.cancel()

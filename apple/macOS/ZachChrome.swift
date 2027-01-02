@@ -99,7 +99,7 @@ extension TabModel {
     /// process scan fill it in, and whether it runs an agent at all (a plain shell gets none).
     /// Reads published values only: no process, no file.
     func zachDot(dormant: Bool) -> TabDot {
-        TabDot.of(needsInput: attention || status == .needsInput, working: working || status == .working,
+        TabDot.of(needsInput: attention || urgency == .needsYou, working: working || status == .working,
                   dormant: dormant, agent: !agents.isEmpty || sessionId != nil || status != .idle,
                   background: background)
     }
